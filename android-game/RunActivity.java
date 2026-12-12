@@ -131,6 +131,8 @@ public final class RunActivity extends SDLActivity {
                     getIntent().getBooleanExtra("levelPreload", true) ? "1" : "0", true);
             boolean smallShadows = getIntent().getBooleanExtra("smallShadows", false);
             boolean smallWorld = getIntent().getBooleanExtra("smallWorld", false);
+            android.system.Os.setenv("NFS_ENGINE_STATIC_ENV",
+                    getIntent().getBooleanExtra("staticEnv", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_ENGINE_SHADOW_SIZE", smallShadows ? "512" : "", true);
             android.system.Os.setenv("NFS_ENGINE_SMALL_WORLD", smallWorld ? "1" : "0", true);
             if (smallShadows || smallWorld || getIntent().getBooleanExtra("engineTrace", false))
