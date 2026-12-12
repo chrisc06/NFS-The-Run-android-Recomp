@@ -30,39 +30,32 @@ else ()
 endif ()
 
 #=============================================================================
-# Verify git submodules are initialized (only vendored ones)
-#=============================================================================
-set(REQUIRED_SUBMODULES
-    cli11
-    libmspack
-    excrypt
-    FFmpeg
-    tomlplusplus
-    simde
-    xxHash
-    spdlog
-    imgui
-    sdl3
+# ZIP downloads contain source files without Git metadata.
+set(REQUIRED_SOURCES
+    cli11/CMakeLists.txt
+    libmspack/libmspack/mspack/mspack.h
+    excrypt/src/excrypt.h
+    FFmpeg/libavcodec/avcodec.h
+    tomlplusplus/CMakeLists.txt
+    simde/simde/simde-common.h
+    xxHash/xxhash.h
+    spdlog/CMakeLists.txt
+    imgui/imgui.h
+    sdl3/CMakeLists.txt
+    glslang/CMakeLists.txt
 )
 
-list(APPEND REQUIRED_SUBMODULES glslang)
-
 if (REXGLUE_ENABLE_TRACY)
-  list(APPEND REQUIRED_SUBMODULES tracy)
+  list(APPEND REQUIRED_SOURCES tracy/CMakeLists.txt)
 endif ()
 
 if (REXGLUE_BUILD_TESTS)
-  list(APPEND REQUIRED_SUBMODULES catch2)
+  list(APPEND REQUIRED_SOURCES catch2/CMakeLists.txt)
 endif ()
 
-foreach (submodule ${REQUIRED_SUBMODULES})
-  if (NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${submodule}/.git")
-    message(
-      FATAL_ERROR
-        "Git submodule '${submodule}' is not initialized.\n"
-        "Please run: git submodule update --init --recursive\n"
-        "from the repository root directory."
-    )
+foreach (source IN LISTS REQUIRED_SOURCES)
+  if (NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${source}")
+    message(FATAL_ERROR "Missing dependency file thirdparty/${source}. Restore it from the source archive.")
   endif ()
 endforeach ()
 

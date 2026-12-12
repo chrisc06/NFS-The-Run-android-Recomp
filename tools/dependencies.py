@@ -1,4 +1,4 @@
-"""Fetch the SDK dependency revisions used for this port and apply our SDL fix."""
+"""Check bundled SDK sources offline, or fetch missing dependency checkouts."""
 import argparse
 import configparser
 import json
@@ -43,6 +43,19 @@ def checkout(path, url, revision, local_sdk):
         git(dest, *options, "submodule", "update", "--init", "--recursive", "--depth=1")
 
 
+# Folders with no .git entry are normal in a source ZIP. Never try to
+# initialize or overwrite a populated directory from that archive.
+SOURCE_FILES = {
+    "FFmpeg": "libavcodec/avcodec.h",
+    "excrypt": "src/excrypt.h",
+    "imgui": "imgui.h",
+    "libmspack": "libmspack/mspack/mspack.h",
+    "simde": "simde/simde-common.h",
+    "tlsf": "tlsf.h",
+    "xxHash": "xxhash.h",
+}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--local-sdk", type=Path, help="Reuse a matching recursive SDK checkout")
@@ -52,11 +65,24 @@ def main():
     modules.read(SDK / ".gitmodules", encoding="utf-8")
     pins = json.loads((TOOLS / "dependencies.json").read_text(encoding="utf-8"))
     for path, revision in pins.items():
+        dest = SDK / path
+        if not (dest / ".git").exists() and dest.is_dir() and any(dest.iterdir()):
+            source = dest / SOURCE_FILES.get(dest.name, "CMakeLists.txt")
+            if not source.is_file():
+                raise SystemExit(f"Incomplete source folder. Restore {source} from the archive.")
+            continue
         url = modules[f'submodule "{path}"']["url"]
         print(path, revision[:12], flush=True)
         checkout(path, url, revision, local)
     sdl = SDK / "thirdparty/sdl3"
     patch = TOOLS / "sdl-android.patch"
+    if not (SDK / "thirdparty/simde/test/munit/munit.c").is_file():
+        raise SystemExit("Missing SIMDe test dependency. Restore thirdparty/simde/test/munit.")
+    if not (sdl / ".git").exists():
+        git(SDK.parent, "apply", "--no-index", "--reverse", "--check",
+            "--directory=rexglue-sdk-source/thirdparty/sdl3", patch)
+        print(f"Verified sources for {len(pins)} dependencies and the bundled SDL Android fix.")
+        return
     applied = subprocess.run(["git", "-C", sdl, "apply", "--reverse", "--check", patch],
                              capture_output=True)
     if applied.returncode:

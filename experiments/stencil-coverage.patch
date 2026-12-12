@@ -1,0 +1,323 @@
+diff --git a/android-game/RunActivity.java b/android-game/RunActivity.java
+--- a/android-game/RunActivity.java
++++ b/android-game/RunActivity.java
+@@ -180,6 +180,7 @@
+             // Cold-start comparison switches for the classic render pass path.
+             "--gpu.vulkan.bounded_classic_draws="+getIntent().getBooleanExtra("boundedPasses",true),
+             "--gpu.vulkan.queue_pixel_exports="+getIntent().getBooleanExtra("queueExports",testedDevice),
++            "--gpu.vulkan.sparse_stencil_transfers="+getIntent().getBooleanExtra("sparseStencil",false),
+             "--gpu.vulkan.tile_load_clears="+getIntent().getBooleanExtra("tileClears",false),
+             "--gpu.vulkan.specialize_alpha_to_mask="+getIntent().getBooleanExtra("specializeAlpha",false),
+             "--gpu.vulkan.profile_render_passes="+getIntent().getBooleanExtra("profilePasses",false),
+diff --git a/rexglue-sdk-source/src/gpu/xenos/host/vulkan/vulkan_settings.h b/rexglue-sdk-source/src/gpu/xenos/host/vulkan/vulkan_settings.h
+--- a/rexglue-sdk-source/src/gpu/xenos/host/vulkan/vulkan_settings.h
++++ b/rexglue-sdk-source/src/gpu/xenos/host/vulkan/vulkan_settings.h
+@@ -46,6 +46,8 @@
+   REX_SETTING(bool, queue_pixel_exports, false,
+               "Copy The Run's 220 KiB pixel exports from completed submissions on the marker thread",
+               kRequiresRestart);
++  REX_SETTING(bool, sparse_stencil_transfers, false,
++              "Skip provably zero stencil bits during host depth transfers", kRequiresRestart);
+   REX_SETTING(bool, profile_render_passes, false,
+               "Periodically timestamp Vulkan rendering passes", kRequiresRestart);
+   REX_SETTING(bool, mali_bc3_astc, false,
+diff --git a/rexglue-sdk-source/src/gpu/xenos/vulkan/render_target_cache.cpp b/rexglue-sdk-source/src/gpu/xenos/vulkan/render_target_cache.cpp
+--- a/rexglue-sdk-source/src/gpu/xenos/vulkan/render_target_cache.cpp
++++ b/rexglue-sdk-source/src/gpu/xenos/vulkan/render_target_cache.cpp
+@@ -1299,6 +1299,30 @@
+       if (depth_and_color_render_targets[0]) {
+         render_pass_key.depth_and_color_used |= 1 << 0;
+         render_pass_key.depth_format = depth_and_color_render_targets[0]->GetKey().GetDepthFormat();
++#if defined(__ANDROID__)
++        auto& coverage = static_cast<VulkanRenderTarget*>(depth_and_color_render_targets[0])
++                             ->stencil_coverage;
++        if (coverage && normalized_depth_control.stencil_enable) {
++          const auto& regs = GetRegisterFile();
++          const auto front = regs.Get<xenos::reg::RB_STENCILREFMASK>();
++          const auto back = regs.Get<xenos::reg::RB_STENCILREFMASK>(
++              xenos::Register::RB_STENCILREFMASK_BF);
++          const bool two_sided = normalized_depth_control.backface_enable;
++          const u32 write_mask = front.stencilwritemask | (two_sided ? back.stencilwritemask : 0);
++          const u32 reference = front.stencilref | (two_sided ? back.stencilref : 0);
++          auto possible = [=](xenos::StencilOp op) -> u32 {
++            if (op == xenos::StencilOp::kKeep || op == xenos::StencilOp::kZero) return 0;
++            return op == xenos::StencilOp::kReplace ? reference & write_mask : write_mask;
++          };
++          const auto& dc = normalized_depth_control;
++          u32 bits = possible(dc.stencilfail) | possible(dc.stencilzpass) | possible(dc.stencilzfail);
++          if (two_sided) {
++            bits |= possible(dc.stencilfail_bf) | possible(dc.stencilzpass_bf) |
++                    possible(dc.stencilzfail_bf);
++          }
++          coverage->Draw(static_cast<u8>(bits));
++        }
++#endif
+       }
+       if (depth_and_color_render_targets[1]) {
+         render_pass_key.depth_and_color_used |= 1 << 1;
+@@ -4373,6 +4397,13 @@
+     auto& dest_vulkan_rt = *static_cast<VulkanRenderTarget*>(dest_rt);
+     RenderTargetKey dest_rt_key = dest_vulkan_rt.GetKey();
+ 
++#if defined(__ANDROID__)
++    if (dest_rt_key.is_depth && !dest_vulkan_rt.stencil_coverage &&
++        !vulkan_device->GetExtensions().ext_EXT_shader_stencil_export &&
++        command_processor_.GetVulkanSettings().sparse_stencil_transfers.Get()) {
++      dest_vulkan_rt.stencil_coverage = std::make_unique<VulkanRenderTarget::Coverage>();
++    }
++#endif
+     // Barriers for cross copies that could not be merged earlier.
+     {
+       VkPipelineStageFlags dest_dst_stage_mask;
+@@ -4708,6 +4739,27 @@
+ 
+ #if defined(__ANDROID__)
+         u64 transfer_pixels = 0;
++        u32 stencil_mask = 0xff;
++        if (transfer_is_stencil_bit && dest_vulkan_rt.stencil_coverage) {
++          // The attachment clear above already set all covered samples to 0.
++          // Preserve every bit that can be nonzero in ANY merged source tile.
++          stencil_mask = 0;
++          for (auto part = it_merged_first; part <= it_merged_last; ++part) {
++            const auto& transfer = part->transfer;
++            stencil_mask |= dest_vulkan_rt.stencil_coverage->Transfer(
++                source_vulkan_rt.stencil_coverage.get(), transfer.start_tiles, transfer.end_tiles,
++                resolve_clear_needed);
++          }
++          if (profile_stencil) {
++            static thread_local unsigned batches = 0, skipped = 0;
++            skipped += (8 - std::popcount(stencil_mask)) * transfer_sample_pipeline_count;
++            if (++batches == 1024) {
++              std::fprintf(stderr, "VK STENCIL_MASK batches=%u skipped_draws=%u\n", batches, skipped);
++              batches = skipped = 0;
++            }
++          }
++          if (!stencil_mask) continue;
++        }
+ #endif
+         u32 transfer_vertex_count = 6 * transfer_rectangle_count;
+         VkBuffer transfer_vertex_buffer;
+@@ -4797,7 +4849,8 @@
+           auto& total = modes[static_cast<size_t>(transfer_shader_key.mode)];
+           const auto source = source_vulkan_rt.GetKey();
+           ++total.batches;
+-          total.draws += transfer_sample_pipeline_count * (transfer_is_stencil_bit ? 8u : 1u);
++          total.draws += transfer_sample_pipeline_count *
++                         (transfer_is_stencil_bit ? u32(std::popcount(stencil_mask)) : 1u);
+           total.pixels += transfer_pixels;
+           total.msaa += source.msaa_samples != xenos::MSAASamples::k1X ||
+                         dest_rt_key.msaa_samples != xenos::MSAASamples::k1X;
+@@ -4944,6 +4997,9 @@
+           for (u32 k = 0; k < static_cast<u32>(transfer_is_stencil_bit ? 8 : 1); ++k) {
+             if (transfer_is_stencil_bit) {
+               u32 transfer_stencil_bit = static_cast<u32>(1) << k;
++#if defined(__ANDROID__)
++              if (!(stencil_mask & transfer_stencil_bit)) continue;
++#endif
+               command_buffer.CmdVkPushConstants(
+                   transfer_pipeline_layout, VK_SHADER_STAGE_FRAGMENT_BIT,
+                   sizeof(u32) *
+@@ -5079,6 +5135,15 @@
+           } break;
+         }
+       }
++#if defined(__ANDROID__)
++      if (auto& coverage = dest_vulkan_rt.stencil_coverage) {
++        const auto& r = *resolve_clear_rectangle;
++        const u32 w = xenos::kEDRAMTileWidthSamples >> (dest_rt_key.msaa_samples >= xenos::MSAASamples::k4X);
++        const u32 h = xenos::kEDRAMTileHeightSamples >> (dest_rt_key.msaa_samples >= xenos::MSAASamples::k2X);
++        coverage->Clear(dest_rt_key.base_tiles, dest_rt_key.GetPitchTiles(), w, h,
++                        r.x_pixels, r.y_pixels, r.width_pixels, r.height_pixels, u8(clear_value));
++      }
++#endif
+       // The clear covers every sample of this single attachment inside the
+       // resolve rectangle. A load clear avoids fetching those tiles first.
+       const auto& rect = resolve_clear_rect.rect;
+diff --git a/rexglue-sdk-source/src/gpu/xenos/vulkan/render_target_cache.h b/rexglue-sdk-source/src/gpu/xenos/vulkan/render_target_cache.h
+--- a/rexglue-sdk-source/src/gpu/xenos/vulkan/render_target_cache.h
++++ b/rexglue-sdk-source/src/gpu/xenos/vulkan/render_target_cache.h
+@@ -26,6 +26,9 @@
+ 
+ #include "gpu/xenos/pipeline/render_target/cache.h"
+ #include "gpu/xenos/vulkan/shared_memory.h"
++#if defined(__ANDROID__)
++#include "gpu/xenos/vulkan/stencil_coverage.h"
++#endif
+ #include "gpu/xenos/vulkan/texture_cache.h"
+ #include <rex/xenos/format.h>
+ #include <rex/xenos/state.h>
+@@ -305,6 +308,10 @@
+           view_color_transfer_separate_(view_color_transfer_separate),
+           descriptor_set_index_transfer_source_(descriptor_set_index_transfer_source) {}
+     ~VulkanRenderTarget();
++#if defined(__ANDROID__)
++    using Coverage = StencilCoverage<xenos::kEDRAMTileCount>;
++    std::unique_ptr<Coverage> stencil_coverage;
++#endif
+ 
+     VkImage GetImage() const { return image_; }
+ 
+diff --git a/rexglue-sdk-source/src/gpu/xenos/vulkan/stencil_coverage.h b/rexglue-sdk-source/src/gpu/xenos/vulkan/stencil_coverage.h
+new file mode 100644
+--- /dev/null
++++ b/rexglue-sdk-source/src/gpu/xenos/vulkan/stencil_coverage.h
+@@ -0,0 +1,74 @@
++#pragma once
++
++#include <array>
++#include <cstdint>
++
++namespace rex::gpu::vulkan {
++
++// One mask per physical EDRAM tile of a host depth image. A set bit means it
++// may be one in at least one sample. Unknown memory always takes all 8 draws.
++template <uint32_t TileCount>
++class StencilCoverage {
++ public:
++  StencilCoverage() { tiles_.fill(0xff); }
++
++  // Cover every primitive conservatively. Defer the full-array OR until a
++  // transfer or clear overwrites a range. Repeated draws only cost one OR.
++  void Draw(uint8_t possible_writes) { pending_ |= possible_writes; }
++
++  void Clear(uint32_t base, uint32_t pitch, uint32_t tile_width, uint32_t tile_height,
++             uint32_t x, uint32_t y, uint32_t width, uint32_t height, uint8_t value) {
++    if (!width || !height) return;
++    if (!pitch || !tile_width || !tile_height || base >= TileCount) {
++      Draw(0xff);
++      return;
++    }
++    Flush();
++    const uint32_t right = x + width, bottom = y + height;
++    for (uint32_t row = y / tile_height; row * tile_height < bottom; ++row) {
++      for (uint32_t col = x / tile_width; col * tile_width < right; ++col) {
++        const uint32_t local = row * pitch + col;
++        // The last row may have padding that isn't mapped to EDRAM.
++        if (local >= TileCount || col >= pitch) continue;
++        auto& bits = tiles_[(base + local) % TileCount];
++        bool full = col * tile_width >= x && (col + 1) * tile_width <= right &&
++                    row * tile_height >= y && (row + 1) * tile_height <= bottom;
++        bits = full ? value : uint8_t(bits | value);
++      }
++    }
++  }
++
++  // Transfer ranges are split at the EDRAM wrap by the ownership tracker.
++  // A resolve cutout can leave part of the destination untouched until clear.
++  uint8_t Transfer(const StencilCoverage* source, uint32_t first, uint32_t end, bool cutout) {
++    if (first >= end || end > TileCount || source == this) {
++      Draw(0xff);
++      return 0xff;
++    }
++    Flush();
++    uint8_t mask = 0;
++    for (uint32_t i = first; i < end; ++i) {
++      const uint8_t bits = source ? source->Possible(i) : 0xff;
++      mask |= bits;
++      tiles_[i] = cutout ? uint8_t(tiles_[i] | bits) : bits;
++    }
++    return mask;
++  }
++
++  uint8_t Possible(uint32_t tile) const { return tiles_[tile] | pending_; }
++
++ private:
++  void Flush() {
++    if (!pending_) return;
++    if (pending_ == 0xff) {
++      tiles_.fill(0xff);
++    } else {
++      for (auto& mask : tiles_) mask |= pending_;
++    }
++    pending_ = 0;
++  }
++  std::array<uint8_t, TileCount> tiles_;
++  uint8_t pending_ = 0;
++};
++
++}  // namespace rex::gpu::vulkan
+diff --git a/tests/stencil_coverage_test.cpp b/tests/stencil_coverage_test.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/stencil_coverage_test.cpp
+@@ -0,0 +1,80 @@
++// Portable test of the conservative tile mask with an independent sample array.
++#include "../rexglue-sdk-source/src/gpu/xenos/vulkan/stencil_coverage.h"
++#include <array>
++#include <cassert>
++#include <cstdio>
++#include <random>
++
++using rex::gpu::vulkan::StencilCoverage;
++
++int main() {
++  constexpr unsigned n = 64;
++  StencilCoverage<n> a, b;
++  assert(a.Possible(1) == 255);
++  a.Clear(63, 2, 80, 16, 0, 0, 160, 16, 0);
++  assert(a.Possible(63) == 0 && a.Possible(0) == 0 && a.Possible(1) == 255);
++  a.Draw(4);
++  a.Clear(63, 2, 80, 16, 0, 0, 81, 16, 2);
++  assert(a.Possible(63) == 2 && a.Possible(0) == 6);
++  assert(b.Transfer(&a, 0, 1, false) == 6 && b.Possible(0) == 6);
++  assert(b.Transfer(&a, 63, 64, true) == 2 && b.Possible(63) == 255);
++  assert(b.Transfer(nullptr, 0, 1, false) == 255 && b.Possible(0) == 255);
++  assert(b.Transfer(&a, 0, 99, false) == 255);
++  a.Clear(0, 8, 40, 8, 0, 0, 320, 64, 0);
++  assert(b.Transfer(&a, 0, n, false) == 0);
++  assert(b.Transfer(&b, 0, 1, false) == 255);
++  assert(b.Possible(63) == 255);
++
++  constexpr unsigned pitch = 8, w = 4, h = 2;
++  std::mt19937 rng(292);
++  struct Image {
++    StencilCoverage<n> map;
++    std::array<std::array<unsigned char, w*h>, n> samples{};
++    unsigned base = 0;
++  };
++  Image images[3];
++  for (auto& im : images) {
++    im.base = rng() % n;
++    for (auto& tile : im.samples) for (auto& pixel : tile) pixel = rng();
++  }
++  for (int step = 0; step < 30000; ++step) {
++    auto& dst = images[rng() % 3];
++    switch (rng() % 3) {
++      case 0: {
++        const unsigned x = rng() % (pitch*w), y = rng() % (n/pitch*h);
++        const unsigned width = 1 + rng() % (pitch*w-x), height = 1 + rng() % (n/pitch*h-y);
++        const unsigned char value = rng() % 8;
++        dst.map.Clear(dst.base, pitch, w, h, x, y, width, height, value);
++        for (unsigned j = y; j < y+height; ++j) for (unsigned i = x; i < x+width; ++i) {
++          dst.samples[(dst.base + j/h*pitch + i/w) % n][j%h*w + i%w] = value;
++        }
++        break;
++      }
++      case 1: {
++        const unsigned char mask = rng() % 16;
++        dst.map.Draw(mask);
++        for (int i = 0; i < 10; ++i) {
++          auto& pixel = dst.samples[rng() % n][rng() % (w*h)];
++          pixel = (pixel & ~mask) | (rng() & mask);
++        }
++        break;
++      }
++      default: {
++        const auto& src = images[rng() % 3];
++        if (&src == &dst) break;
++        unsigned start = rng() % n, end = start + 1 + rng() % (n-start);
++        bool cutout = rng() & 1;
++        auto bits = dst.map.Transfer(&src.map, start, end, cutout);
++        for (unsigned i = start; i < end; ++i) for (unsigned j = 0; j < w*h; ++j) {
++          assert((src.samples[i][j] & ~bits) == 0);
++          if (!cutout || (rng() & 1)) dst.samples[i][j] = src.samples[i][j];
++        }
++        break;
++      }
++    }
++    for (unsigned i = 0; i < n; ++i) for (auto v : dst.samples[i]) {
++      assert((v & ~dst.map.Possible(i)) == 0);
++    }
++  }
++  std::puts("Stencil masks covered all sample writes through 30000 operations.");
++}

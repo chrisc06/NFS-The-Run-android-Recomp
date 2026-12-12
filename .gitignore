@@ -29,24 +29,13 @@ __pycache__/
 .idea/
 .vscode/
 
-# Populated by tools/dependencies.py at the revisions in tools/dependencies.json
-/rexglue-sdk-source/thirdparty/FFmpeg/
-/rexglue-sdk-source/thirdparty/Vulkan-Headers/
-/rexglue-sdk-source/thirdparty/VulkanMemoryAllocator/
-/rexglue-sdk-source/thirdparty/catch2/
-/rexglue-sdk-source/thirdparty/cli11/
-/rexglue-sdk-source/thirdparty/excrypt/
-/rexglue-sdk-source/thirdparty/glslang/
-/rexglue-sdk-source/thirdparty/imgui/
-/rexglue-sdk-source/thirdparty/inja/
-/rexglue-sdk-source/thirdparty/libmspack/
-/rexglue-sdk-source/thirdparty/sdl3/
-/rexglue-sdk-source/thirdparty/simde/
-/rexglue-sdk-source/thirdparty/spdlog/
-/rexglue-sdk-source/thirdparty/tlsf/
-/rexglue-sdk-source/thirdparty/tomlplusplus/
-/rexglue-sdk-source/thirdparty/tracy/
-/rexglue-sdk-source/thirdparty/xxHash/
-
 # Small filesystem test fixture shipped with the SDK
 !/rexglue-sdk-source/tests/fixtures/filesystem/gdfx.iso
+
+# Local comparisons, disc extractions and signing material
+/pc/movie-control-*/
+/disc/
+*.pfx
+*.key
+*.xcp
+*.xex.*

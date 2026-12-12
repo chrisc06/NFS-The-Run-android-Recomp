@@ -30,9 +30,11 @@ python tools/generate.py --rexglue "C:\tools\rexglue\bin\rexglue.exe"
 python android-game/deploy.py
 ```
 
-Change the example path to your copy of the toolkit. The first command checks out the [pinned dependencies](../tools/dependencies.json) and applies the [SDL Android event fix](../tools/sdl-android.patch). If you already have the matching ReXGlue checkout with all its submodules, you can pass `--local-sdk "C:\path\to\rexglue-sdk"` to reuse it.
+Change the example path to your copy of the toolkit. The source ZIP and a normal clone both include the [17 pinned libraries](../tools/dependencies.json), SIMDe's nested munit test library and the [SDL Android event fix](../tools/sdl-android.patch). The first command checks the source folders and SDL fix offline. If you have an older clone with separate Git checkouts inside the dependency folders, back those up outside the project before updating.
 
-The second command generates four modules in `pc/generated`. The [partition maps](../tools/partitions) keep functions in the same files across builds. The script then applies [the port's fixes](../tools/guest.patch) and verifies all 15 edited C++ files. The PC build runs that check again after code generation. If a file has unexpected edits, save your changes and move `pc/generated` aside before regenerating.
+The [optional Vulkan tests](../experiments/notes.md) are separate patches. Leave them unapplied for the normal build.
+
+The second command generates four modules in `pc/generated`. The [partition maps](../tools/partitions) keep functions in the same files across builds. The script then applies [the port's fixes](../tools/guest.patch) and verifies all 27 edited C++ files. The PC build runs that check again after code generation. If a file has unexpected edits, save your changes and move `pc/generated` aside before regenerating.
 
 The last command checks the game data locally. On my copy it finds 141 files totaling about 8 GB. It only contacts a device when you supply `--install` and a serial.
 
