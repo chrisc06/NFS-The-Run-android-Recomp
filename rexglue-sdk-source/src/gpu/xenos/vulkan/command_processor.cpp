@@ -69,6 +69,7 @@ struct FrameStats {
   unsigned swaps = 0, draws = 0, markers = 0, exports = 0, copies = 0;
   long long export_us = 0, copy_us = 0, marker_wait_us = 0, gpu_us = 0;
   unsigned measured_batches = 0;
+  unsigned grouped_uploads = 0, overlapping_uploads = 0;
   unsigned staging_allocations = 0, snapshot_count = 0;
   long long export_wait_us = 0, export_bytes = 0;
 };
@@ -88,6 +89,10 @@ void ReportFrameStats() {
     std::fprintf(stderr, "VK EXPORT wait_us=%lld bytes=%lld allocations=%u snapshots=%u\n",
                  stats.export_wait_us, stats.export_bytes, stats.staging_allocations,
                  stats.snapshot_count);
+  }
+  if (stats.grouped_uploads || stats.overlapping_uploads) {
+    std::fprintf(stderr, "VK GEOMETRY grouped=%u overlap=%u\n",
+                 stats.grouped_uploads, stats.overlapping_uploads);
   }
   stats = {};
 }
@@ -2998,6 +3003,22 @@ bool VulkanCommandProcessor::PushImageMemoryBarrier(
   return true;
 }
 
+bool VulkanCommandProcessor::TryBatchGeometry(
+    const std::vector<std::pair<u32, u32>>& ranges, u32 page_shift) {
+  if (!in_render_pass_ || !geometry_pages_.Enabled() || !fetching_geometry_) return false;
+  for (const auto& range : ranges) {
+    if (!geometry_pages_.Available(range.first << page_shift, range.second << page_shift)) {
+      ++stats.overlapping_uploads;
+      return false;
+    }
+  }
+  for (const auto& range : ranges) {
+    geometry_pages_.Mark(range.first << page_shift, range.second << page_shift);
+  }
+  ++stats.grouped_uploads;
+  return true;
+}
+
 bool VulkanCommandProcessor::SubmitBarriers(bool force_end_render_pass) {
   REX_ASSERT(submission_open_);
   SplitPendingBarrier();
@@ -3061,6 +3082,7 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
   }
 
   if (in_render_pass_) {
+    geometry_pages_.Stop();
     if (use_dynamic_rendering) {
       deferred_command_buffer_.CmdVkEndRendering();
     } else {
@@ -3120,6 +3142,10 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
       deferred_command_buffer_.BoundDrawArea(dynamic_scissor_, framebuffer->host_extent, true);
     }
   }
+  if (!use_dynamic_rendering && GetVulkanSettings().batch_geometry.Get() &&
+      render_target_cache_->GetLastUpdateRenderPassKey().depth_and_color_used == 31) {
+    geometry_pages_.Begin();
+  }
   in_render_pass_ = true;
 }
 
@@ -3153,6 +3179,7 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
   }
 
   if (in_render_pass_) {
+    geometry_pages_.Stop();
     if (use_dynamic_rendering) {
       deferred_command_buffer_.CmdVkEndRendering();
     } else {
@@ -3237,6 +3264,7 @@ void VulkanCommandProcessor::EndRenderPass() {
   if (!in_render_pass_) {
     return;
   }
+  geometry_pages_.Stop();
   if (current_render_pass_ == VK_NULL_HANDLE) {
     deferred_command_buffer_.CmdVkEndRendering();
   } else {
@@ -3811,7 +3839,10 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
       return draw_fail("begin_submission");
     }
 
-    if (!primitive_processor_->Process(primitive_processing_result)) {
+    fetching_geometry_ = true;
+    const bool processed = primitive_processor_->Process(primitive_processing_result);
+    fetching_geometry_ = false;
+    if (!processed) {
       return draw_fail("primitive_processing");
     }
     if (!primitive_processing_result.host_draw_vertex_count) {
@@ -4090,7 +4121,11 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
                       vfetch_index, vfetch_constant.dword_0, vfetch_constant.dword_1);
           return false;
       }
-      if (!shared_memory_->RequestRange(vfetch_constant.address << 2, vfetch_constant.size << 2)) {
+      fetching_geometry_ = true;
+      const bool resident =
+          shared_memory_->RequestRange(vfetch_constant.address << 2, vfetch_constant.size << 2);
+      fetching_geometry_ = false;
+      if (!resident) {
         REXGPU_FAIL(false,
                     "Failed to request vertex buffer at 0x{:08X} (size {}) in the shared "
                     "memory",
@@ -4198,6 +4233,34 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   SubmitBarriersAndEnterRenderTargetCacheRenderPass(
       render_target_cache_->GetLastUpdateRenderPass(),
       render_target_cache_->GetLastUpdateFramebuffer());
+
+  if (geometry_pages_.Enabled()) {
+    // All vfetch slots count, including those already marked in sync.
+    using IndexType = PrimitiveProcessor::ProcessedIndexBufferType;
+    if (memexport_writes_possible || primitive_processing_result.host_vertex_shader_type !=
+        Shader::HostVertexShaderType::kVertex || shader_32bit_index_dma) {
+      geometry_pages_.Stop();
+    } else {
+      if (primitive_processing_result.index_buffer_type == IndexType::kGuestDMA) {
+        const u32 stride = primitive_processing_result.host_index_format ==
+            xenos::IndexFormat::kInt16 ? 2 : 4;
+        geometry_pages_.Mark(primitive_processing_result.guest_index_base,
+                             primitive_processing_result.guest_draw_vertex_count * stride);
+      } else if (primitive_processing_result.index_buffer_type != IndexType::kNone &&
+                 primitive_processing_result.index_buffer_type != IndexType::kHostConverted) {
+        geometry_pages_.Stop();
+      }
+      for (u32 i = 0; i < rex::CountOf(constant_map_vertex.vertex_fetch_bitmap); ++i) {
+        u32 bits = constant_map_vertex.vertex_fetch_bitmap[i], j;
+        while (rex::bit_scan_forward(bits, &j)) {
+          bits &= bits - 1;
+          const auto f = regs.GetVertexFetch(i * 32 + j);
+          if (f.type != xenos::FetchConstantType::kVertex) geometry_pages_.Stop();
+          geometry_pages_.Mark(f.address << 2, f.size << 2);
+        }
+      }
+    }
+  }
 
   if (primitive_processing_result.index_buffer_type ==
           PrimitiveProcessor::ProcessedIndexBufferType::kNone ||

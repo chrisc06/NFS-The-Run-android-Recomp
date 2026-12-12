@@ -256,17 +256,29 @@ bool VulkanSharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& up
   if (upload_page_ranges.empty()) {
     return true;
   }
-  // The ranges are sorted, so front and back bound the barrier.
-  Use(Usage::kTransferDestination,
-      std::make_pair(upload_page_ranges.front().first << GetPageSizeLog2(),
-                     (upload_page_ranges.back().first + upload_page_ranges.back().second -
-                      upload_page_ranges.front().first)
-                         << GetPageSizeLog2()));
-  command_processor_.SubmitBarriers(true);
+  const bool batch = last_usage_ == Usage::kRead &&
+      command_processor_.TryBatchGeometry(upload_page_ranges, GetPageSizeLog2());
+  if (!batch) {
+    // The ranges are sorted, so front and back bound the barrier.
+    Use(Usage::kTransferDestination,
+        std::make_pair(upload_page_ranges.front().first << GetPageSizeLog2(),
+                       (upload_page_ranges.back().first + upload_page_ranges.back().second -
+                        upload_page_ranges.front().first)
+                           << GetPageSizeLog2()));
+    command_processor_.SubmitBarriers(true);
+  }
   DeferredCommandBuffer& command_buffer = command_processor_.GetDeferredCommandBuffer();
   u64 submission_current = command_processor_.GetCurrentSubmission();
   bool successful = true;
   upload_regions_.clear();
+  const auto copy = [&](VkBuffer source) {
+    if (batch) {
+      command_buffer.QueueGeometryCopies(source, buffer_, upload_regions_);
+    } else {
+      command_buffer.CmdVkCopyBuffer(source, buffer_, static_cast<u32>(upload_regions_.size()),
+                                     upload_regions_.data());
+    }
+  };
   VkBuffer upload_buffer_previous = VK_NULL_HANDLE;
   for (auto upload_range : upload_page_ranges) {
     u32 upload_range_start = upload_range.first;
@@ -295,9 +307,7 @@ bool VulkanSharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& up
       std::memcpy(upload_buffer_mapping, upload_source, upload_buffer_size);
       if (upload_buffer_previous != upload_buffer && !upload_regions_.empty()) {
         REX_ASSERT(upload_buffer_previous != VK_NULL_HANDLE);
-        command_buffer.CmdVkCopyBuffer(upload_buffer_previous, buffer_,
-                                       static_cast<u32>(upload_regions_.size()),
-                                       upload_regions_.data());
+        copy(upload_buffer_previous);
         upload_regions_.clear();
       }
       upload_buffer_previous = upload_buffer;
@@ -315,9 +325,7 @@ bool VulkanSharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& up
   }
   if (!upload_regions_.empty()) {
     REX_ASSERT(upload_buffer_previous != VK_NULL_HANDLE);
-    command_buffer.CmdVkCopyBuffer(upload_buffer_previous, buffer_,
-                                   static_cast<u32>(upload_regions_.size()),
-                                   upload_regions_.data());
+    copy(upload_buffer_previous);
     upload_regions_.clear();
   }
   return successful;

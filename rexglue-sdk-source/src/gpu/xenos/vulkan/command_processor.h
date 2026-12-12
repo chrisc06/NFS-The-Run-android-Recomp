@@ -36,6 +36,7 @@
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
+#include "gpu/xenos/vulkan/geometry_pages.h"
 #include "gpu/xenos/vulkan/vulkan_xenos_graphics_driver.h"
 #include "gpu/xenos/vulkan/pipeline_cache.h"
 #include "gpu/xenos/vulkan/primitive_processor.h"
@@ -203,6 +204,9 @@ class VulkanCommandProcessor : public CommandProcessor {
                               u32 src_queue_family_index = VK_QUEUE_FAMILY_IGNORED,
                               u32 dst_queue_family_index = VK_QUEUE_FAMILY_IGNORED,
                               bool skip_if_equal = true);
+  // Reserve only whole pages untouched by all previous draws in this pass.
+  bool TryBatchGeometry(const std::vector<std::pair<u32, u32>>& ranges, u32 page_shift);
+
   /**
    * @param force_end_render_pass Whether to end the render pass even without barriers.
    * @return True when barriers were submitted, which closes the render pass.
@@ -812,6 +816,8 @@ class VulkanCommandProcessor : public CommandProcessor {
    * current_framebuffer_.
    */
   VkImageView current_transfer_dest_view_ = VK_NULL_HANDLE;
+  GeometryPages geometry_pages_;
+  bool fetching_geometry_ = false;
   bool in_render_pass_ = false;
 
   /** Exactly one of the title and external graphics pipelines is bound, the other is null. */

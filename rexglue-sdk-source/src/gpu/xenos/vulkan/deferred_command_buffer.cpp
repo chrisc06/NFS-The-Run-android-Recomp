@@ -48,6 +48,8 @@ void DeferredCommandBuffer::BoundDrawArea(const VkRect2D& scissor, VkExtent2D li
 
 void DeferredCommandBuffer::Reset() {
   command_stream_.Clear();
+  geometry_groups_.clear();
+  geometry_copies_.clear();
 }
 
 void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer, PassTrace* trace) {
@@ -68,6 +70,23 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer, PassTrace* t
     switch (header.command) {
       case Command::kVkBeginRenderPass: {
         auto& args = *reinterpret_cast<const ArgsVkBeginRenderPass*>(stream);
+        if (args.geometry_count) {
+          VkMemoryBarrier barrier{};
+          barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+          barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+          barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+          dfn.vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+              VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
+          for (size_t i = 0; i < args.geometry_count; ++i) {
+            const auto& g = geometry_groups_[args.geometry_first + i];
+            dfn.vkCmdCopyBuffer(command_buffer, g.src, g.dst, g.count,
+                                geometry_copies_.data() + g.first);
+          }
+          barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+          barrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+          dfn.vkCmdPipelineBarrier(command_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+              VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
+        }
         size_t offset_bytes = sizeof(ArgsVkBeginRenderPass);
         VkRenderPassBeginInfo render_pass_begin_info;
         render_pass_begin_info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;

@@ -43,6 +43,17 @@ class DeferredCommandBuffer {
   };
   void Execute(VkCommandBuffer command_buffer, PassTrace* trace = nullptr);
 
+  void QueueGeometryCopies(VkBuffer src, VkBuffer dst, const std::vector<VkBufferCopy>& copies) {
+    auto& pass = *reinterpret_cast<ArgsVkBeginRenderPass*>(command_stream_.Data() + draw_begin_offset_);
+    if (!pass.geometry_count || geometry_groups_.back().src != src ||
+        geometry_groups_.back().dst != dst) {
+      geometry_groups_.push_back({src, dst, geometry_copies_.size(), 0});
+      ++pass.geometry_count;
+    }
+    geometry_groups_.back().count += static_cast<u32>(copies.size());
+    geometry_copies_.insert(geometry_copies_.end(), copies.begin(), copies.end());
+  }
+
   // render_pass_begin->pNext must be null.
   void CmdVkBeginRenderPass(const VkRenderPassBeginInfo* render_pass_begin,
                             VkSubpassContents contents, u32 attachments = 2) {
@@ -65,6 +76,8 @@ class DeferredCommandBuffer {
     args.clear_value_count = clear_value_count;
     args.contents = contents;
     args.attachments = attachments;
+    args.geometry_first = geometry_groups_.size();
+    args.geometry_count = 0;
     if (clear_value_count) {
       std::memcpy(args_ptr + clear_values_offset, render_pass_begin->pClearValues,
                   sizeof(VkClearValue) * clear_value_count);
@@ -419,6 +432,7 @@ class DeferredCommandBuffer {
     u32 clear_value_count;
     VkSubpassContents contents;
     u32 attachments;
+    size_t geometry_first, geometry_count;
     // Followed by aligned optional VkClearValue[].
     static_assert(alignof(VkClearValue) <= alignof(uintmax_t));
   };
@@ -601,6 +615,13 @@ class DeferredCommandBuffer {
   const VulkanCommandProcessor& command_processor_;
 
   /** uintmax_t elements give uint64_t and pointer alignment to all structures. */
+  struct GeometryGroup {
+    VkBuffer src, dst;
+    size_t first;
+    u32 count;
+  };
+  std::vector<GeometryGroup> geometry_groups_;
+  std::vector<VkBufferCopy> geometry_copies_;
   Stream command_stream_;
   size_t draw_begin_offset_ = 0;
   bool classic_draw_ = false;

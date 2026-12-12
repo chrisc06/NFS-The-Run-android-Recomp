@@ -55,6 +55,8 @@ class VulkanSettings : public SettingOwner {
 #endif
   REX_SETTING(bool, tile_load_clears, false,
               "Use classic render pass load clears for exact transfer rectangles", kRequiresRestart);
+  REX_SETTING(bool, batch_geometry, false,
+              "Group disjoint geometry uploads before classic draw passes", kRequiresRestart);
   REX_SETTING(bool, bounded_classic_draws, false,
               "Restrict classic Vulkan draw passes to the accumulated scissor extent", kRequiresRestart);
   REX_SETTING(bool, dynamic_rendering, true,

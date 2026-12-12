@@ -177,6 +177,7 @@ public final class RunActivity extends SDLActivity {
             "--gpu.xenos.readback_resolve="+(getIntent().getBooleanExtra("lightingReadback",true)?"fast":"none"),
             "--gpu.vulkan.resolve_readback_limit=65536","--gpu.vulkan.resolve_readback_deferred=true",
             "--gpu.xenos.async_shader_compilation=false",
+            "--gpu.vulkan.batch_geometry="+getIntent().getBooleanExtra("batchGeometry",false),
             // Cold-start comparison switches for the classic render pass path.
             "--gpu.vulkan.bounded_classic_draws="+getIntent().getBooleanExtra("boundedPasses",true),
             "--gpu.vulkan.queue_pixel_exports="+getIntent().getBooleanExtra("queueExports",testedDevice),
