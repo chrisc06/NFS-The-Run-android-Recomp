@@ -14,6 +14,7 @@
 #endif
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <bit>
 #include <cstdint>
@@ -43,6 +44,7 @@
 #include <rex/title.h>
 #include <rex/xenos/register.h>
 #include "gpu/xenos/vulkan/command_processor.h"
+#include "gpu/xenos/vulkan/export_delta.h"
 #include "gpu/xenos/physical_memory.h"
 #include "gpu/xenos/host/present_policy.h"
 #include "gpu/xenos/vulkan/pipeline_cache.h"
@@ -70,6 +72,8 @@ struct FrameStats {
   long long export_us = 0, copy_us = 0, marker_wait_us = 0, gpu_us = 0;
   unsigned measured_batches = 0;
   unsigned grouped_uploads = 0, overlapping_uploads = 0;
+  unsigned delta_queued = 0;
+  long long ring_wait_us = 0, retire_wait_us = 0;
   unsigned staging_allocations = 0, snapshot_count = 0;
   long long export_wait_us = 0, export_bytes = 0;
 };
@@ -93,6 +97,10 @@ void ReportFrameStats() {
   if (stats.grouped_uploads || stats.overlapping_uploads) {
     std::fprintf(stderr, "VK GEOMETRY grouped=%u overlap=%u\n",
                  stats.grouped_uploads, stats.overlapping_uploads);
+  }
+  if (stats.delta_queued || stats.ring_wait_us || stats.retire_wait_us) {
+    std::fprintf(stderr, "VK ASYNC queued=%u reuse_us=%lld retire_us=%lld\n",
+                 stats.delta_queued, stats.ring_wait_us, stats.retire_wait_us);
   }
   stats = {};
 }
@@ -1793,7 +1801,6 @@ bool VulkanCommandProcessor::SetupContext() {
   return true;
 }
 
-#if defined(__ANDROID__)
 void VulkanCommandProcessor::RunMarkerWorker() {
   const auto* gpu = GetVulkanDevice();
   const auto& api = gpu->GetFunctions();
@@ -1802,6 +1809,8 @@ void VulkanCommandProcessor::RunMarkerWorker() {
     marker_changed_.wait(lock, [this] { return marker_stop_ || !marker_jobs_.empty(); });
     if (marker_jobs_.empty()) return;
     const auto job = marker_jobs_.front();
+    bool merged = false;
+    u32 updated = 0;
     lock.unlock();
     // The command thread retains this fence until the job is retired. A signal
     // must never become visible to the guest before its submission completes.
@@ -1817,7 +1826,12 @@ void VulkanCommandProcessor::RunMarkerWorker() {
       const bool coherent = gpu->GetMemoryTypes().host_coherent & (u32(1) << src.memory_type);
       if (coherent || api.vkInvalidateMappedMemoryRanges(gpu->GetDevice(), 1, &range) == VK_SUCCESS) {
         if (auto* dst = GetPhysicalForWrite(physical_memory_, job.address, job.size)) {
-          std::memcpy(dst, src.mapping, job.size);
+          if (job.compare_snapshot) {
+            updated = MergeExportDelta(dst, static_cast<const u8*>(src.mapping), job.size);
+            merged = true;
+          } else {
+            std::memcpy(dst, src.mapping, job.size);
+          }
         }
       } else {
         REXGPU_ERROR("Failed to invalidate queued pixel export");
@@ -1826,9 +1840,22 @@ void VulkanCommandProcessor::RunMarkerWorker() {
       auto* dst = GetPhysicalForWrite<u32>(physical_memory_, job.address, sizeof(u32));
       if (dst) std::atomic_ref<u32>(*dst).store(1, std::memory_order_release);
     } else {
-      REXGPU_ERROR("Android completion marker wait failed ({})", int(status));
+      REXGPU_ERROR("Vulkan completion marker wait failed ({})", int(status));
     }
     lock.lock();
+    if (job.compare_snapshot) {
+      if (!merged) {
+        REXGPU_ERROR("Snapshot merge failed at submission {}", job.submission);
+      } else {
+        ++delta_completed_;
+        delta_words_ += updated;
+        if (delta_completed_ <= 3 || !(delta_completed_ % 128)) {
+          std::fprintf(stderr, "VK MERGED count=%llu words=%llu\n",
+                       static_cast<unsigned long long>(delta_completed_),
+                       static_cast<unsigned long long>(delta_words_));
+        }
+      }
+    }
     marker_jobs_.pop_front();
     marker_changed_.notify_all();
   }
@@ -1837,14 +1864,16 @@ void VulkanCommandProcessor::RunMarkerWorker() {
 void VulkanCommandProcessor::WaitForMarkersThrough(u64 submission) {
   if (!marker_worker_.joinable()) return;
   std::unique_lock lock(marker_mutex_);
+  if (marker_jobs_.empty() || marker_jobs_.front().submission > submission) return;
+  const auto wait_begin = FrameClock::now();
   marker_changed_.wait(lock, [&] {
     return marker_jobs_.empty() || marker_jobs_.front().submission > submission;
   });
+  stats.retire_wait_us += std::chrono::duration_cast<std::chrono::microseconds>(
+      FrameClock::now() - wait_begin).count();
 }
-#endif
 
 void VulkanCommandProcessor::ShutdownContext() {
-#if defined(__ANDROID__)
   if (marker_worker_.joinable()) {
     {
       std::lock_guard lock(marker_mutex_);
@@ -1854,7 +1883,6 @@ void VulkanCommandProcessor::ShutdownContext() {
     marker_worker_.join();
     marker_stop_ = false;
   }
-#endif
   AwaitAllQueueOperationsCompletion();
   InvalidateAllVertexBufferResidency();
   ShutdownOcclusionQueryResources();
@@ -1866,10 +1894,8 @@ void VulkanCommandProcessor::ShutdownContext() {
   DestroyScratchBuffer();
   ReleaseExportStaging(export_staging_);
   ReleaseExportStaging(export_snapshot_);
-#if defined(__ANDROID__)
   for (auto& slot : queued_exports_) ReleaseExportStaging(slot);
   queued_export_index_ = 0;
-#endif
 
   for (auto& readback_pair : readback_buffers_) {
     ReadbackBuffer& readback = readback_pair.second;
@@ -4194,11 +4220,19 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   // Large streams may span CPU-owned command lists. The declared capacity
   // is not the write footprint. Snapshot the GPU bytes before the draw so
   // stale, untouched words are never copied over guest commands.
-  auto& snapshot = export_snapshot_;
   bool snapshot_recorded = false;
   const bool compare_export = IsReadbackMemexportEnabled() && memexport_ranges_.size() == 1 &&
       memexport_ranges_.front().size_bytes == 1024 * 1024 &&
       vertex_shader->GetUcodeDataHash() != 0xDE72FA9A9D412743ull;
+  ExportSnapshot* queued_snapshot = nullptr;
+  // Reserve the same ring slot for both halves of this draw. Only the known
+  // pixel stream is eligible. Completion markers stay behind it in the FIFO.
+  if (compare_export && memexport_used_pixel && !memexport_used_vertex &&
+      pixel_shader->GetUcodeDataHash() == 0xB91835967D8A1CE0ull &&
+      GetVulkanSettings().queue_delta_exports.Get()) {
+    queued_snapshot = &queued_exports_[queued_export_index_++ % 4];
+  }
+  auto& snapshot = queued_snapshot ? *queued_snapshot : export_snapshot_;
   if (compare_export) {
     const auto& range = memexport_ranges_.front();
     if (PrepareExportStaging(snapshot, 2ull * range.size_bytes)) {
@@ -4348,7 +4382,10 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
                      memexport_ranges_.size());
       }
       if (compare_export) {
-        if (snapshot_recorded) IssueDrawMemexportReadbackFullPath(memexport_total_size, &snapshot);
+        if (snapshot_recorded && !IssueDrawMemexportReadbackFullPath(
+                                     memexport_total_size, &snapshot, queued_snapshot)) {
+          return draw_fail("snapshot_readback");
+        }
 #if defined(__ANDROID__)
       } else if (memexport_used_pixel && !memexport_used_vertex &&
                  pixel_shader->GetUcodeDataHash() == 0x906A9447127FF7E3ull &&
@@ -4388,7 +4425,11 @@ bool VulkanCommandProcessor::PrepareExportStaging(ExportSnapshot& slot, VkDevice
   if (slot.submission > submission_completed_) {
     // Don't close the submission while a draw is being recorded.
     if (slot.submission >= GetCurrentSubmission()) return false;
+    const auto wait_begin = FrameClock::now();
+    const auto retire_begin = stats.retire_wait_us;
     CheckSubmissionFenceAndDeviceLoss(slot.submission);
+    stats.ring_wait_us += std::chrono::duration_cast<std::chrono::microseconds>(
+        FrameClock::now() - wait_begin).count() - (stats.retire_wait_us - retire_begin);
     if (slot.submission > submission_completed_) return false;
   }
   if (slot.mapping && bytes <= slot.capacity) return true;
@@ -4455,8 +4496,8 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size,
                           VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
                           VK_ACCESS_HOST_READ_BIT);
 
-#if defined(__ANDROID__)
   if (queued) {
+    if (memexport_ranges_.size() != 1 || queued != &allocation) return false;
     if (!EndSubmission(false) || submissions_in_flight_fences_.empty() ||
         allocation.submission != GetCurrentSubmission() - 1) return false;
     const u32 address = memexport_ranges_.front().base_address_dwords << 2;
@@ -4467,16 +4508,16 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size,
     {
       std::lock_guard lock(marker_mutex_);
       marker_jobs_.push_back({allocation.submission, submissions_in_flight_fences_.back(),
-                              address, queued, total_size});
+                              address, queued, total_size, snapshot != nullptr});
     }
     marker_changed_.notify_one();
+    if (snapshot) ++stats.delta_queued;
     static thread_local unsigned queued_count = 0;
     if (++queued_count <= 3 || queued_count % 300 == 0) {
       std::fprintf(stderr, "VK QUEUED count=%u bytes=%u\n", queued_count, total_size);
     }
     return true;
   }
-#endif
   const auto wait_start = FrameClock::now();
   const bool completed = AwaitAllQueueOperationsCompletion();
   stats.export_wait_us += std::chrono::duration_cast<std::chrono::microseconds>(
@@ -4511,17 +4552,7 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size,
       if (!snapshot) {
         std::memcpy(memexport_destination, readback_bytes, memexport_range.size_bytes);
       } else {
-        const u8* before = readback_bytes + total_size;
-        u32 changed = 0;
-        for (u32 block = 0; block < total_size; block += 64) {
-          if (!std::memcmp(before + block, readback_bytes + block, 64)) continue;
-          for (u32 offset = block; offset < block + 64; offset += 4) {
-            if (std::memcmp(before + offset, readback_bytes + offset, 4)) {
-              std::memcpy(memexport_destination + offset, readback_bytes + offset, 4);
-              ++changed;
-            }
-          }
-        }
+        const u32 changed = MergeExportDelta(memexport_destination, readback_bytes, total_size);
         static unsigned samples = 0;
         if (samples++ < 10 || (samples % 500) == 0) {
           std::fprintf(stderr, "VK DELTA base=%08X size=%u changed_words=%u\n",
@@ -5315,10 +5346,8 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
   if (!fences_awaited) {
     return;
   }
-#if defined(__ANDROID__)
   // Never reset or recycle a fence while the marker thread is reading it.
   WaitForMarkersThrough(submission_completed_ + fences_awaited);
-#endif
   fences_free_.reserve(fences_free_.size() + fences_awaited);
   auto submissions_in_flight_fences_awaited_end = submissions_in_flight_fences_.cbegin();
   std::advance(submissions_in_flight_fences_awaited_end, fences_awaited);

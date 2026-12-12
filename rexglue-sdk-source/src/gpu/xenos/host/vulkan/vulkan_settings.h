@@ -55,6 +55,9 @@ class VulkanSettings : public SettingOwner {
 #endif
   REX_SETTING(bool, tile_load_clears, false,
               "Use classic render pass load clears for exact transfer rectangles", kRequiresRestart);
+  REX_SETTING(bool, queue_delta_exports, false,
+              "Test fence-ordered readback of The Run's 1 MiB pixel export snapshots",
+              kRequiresRestart);
   REX_SETTING(bool, batch_geometry, false,
               "Group disjoint geometry uploads before classic draw passes", kRequiresRestart);
   REX_SETTING(bool, bounded_classic_draws, false,

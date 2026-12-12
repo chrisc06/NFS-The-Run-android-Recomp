@@ -1,0 +1,27 @@
+diff --git a/android-game/RunActivity.java b/android-game/RunActivity.java
+--- a/android-game/RunActivity.java
++++ b/android-game/RunActivity.java
+@@ -43,6 +43,14 @@
+                 if(r>175 && g>35 && g<180 && b<65) count++;
+             }
+             return count;
++        }
++
++        static boolean menuHeading(int[] frame) {
++            // Menu titles start at the same left edge. Lamps in the restaurant
++            // can fill the right side of the search area or continue above it.
++            if(orangePixels(frame,44,17,96,12)<=32) return false;
++            if(orangePixels(frame,44,17,12,12)<3 || orangePixels(frame,60,17,33,12)<3) return false;
++            return orangePixels(frame,44,12,49,4)<32 && orangePixels(frame,44,30,49,4)<32;
+         }
+ 
+         static int screen(int[] frame,int[] patch) {
+@@ -93,7 +101,7 @@
+             // Orange flashes in the escape can look like a menu heading.
+             // Only override a menu hit for a small, isolated action icon.
+             int action=detect(patch);
+-            if(dialog || orangePixels(frame,44,17,96,12)>32) {
++            if(dialog || menuHeading(frame)) {
+                 if(action==0 || !isolatedIcon(patch,action)) return MENU;
+             }
+             return action;

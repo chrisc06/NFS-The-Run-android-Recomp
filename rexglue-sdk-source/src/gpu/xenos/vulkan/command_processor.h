@@ -12,11 +12,9 @@
 #pragma once
 
 #include <array>
-#if defined(__ANDROID__)
 #include <condition_variable>
 #include <mutex>
 #include <thread>
-#endif
 #include <climits>
 #include <cstdint>
 #include <deque>
@@ -561,7 +559,6 @@ class VulkanCommandProcessor : public CommandProcessor {
   std::vector<VkSemaphore> semaphores_free_;
 
   bool submission_open_ = false;
-#if defined(__ANDROID__)
   // These slots have fixed addresses for the worker. They are reused only
   // after WaitForMarkersThrough has retired the owning submission.
   ExportSnapshot queued_exports_[4];
@@ -572,15 +569,17 @@ class VulkanCommandProcessor : public CommandProcessor {
     u32 address;
     const ExportSnapshot* source = nullptr;
     u32 size = 0;
+    bool compare_snapshot = false;
   };
   std::mutex marker_mutex_;
   std::condition_variable marker_changed_;
   std::deque<MarkerJob> marker_jobs_;
   bool marker_stop_ = false;
+  u64 delta_completed_ = 0;
+  u64 delta_words_ = 0;
   std::thread marker_worker_;
   void RunMarkerWorker();
   void WaitForMarkersThrough(u64 submission);
-#endif
   u64 submission_completed_ = 0;
   /** Kept so the next attempt waits correctly when vkQueueSubmit fails after a bind succeeded. */
   std::vector<VkSemaphore> current_submission_wait_semaphores_;
