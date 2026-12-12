@@ -8,8 +8,7 @@ The Xbox 360 version of *The Run* boots on an OPPO Find X10. You can get out of 
 
 The menus give a pretty good first impression. They run at about 30 FPS, the music plays smoothly and you can swipe through the options. The opening cinematic usually lands somewhere between 16 and 27 FPS. You can hear the scene carry on even when the picture starts to stutter.
 
-The biggest drop comes when you take the wheel. At 12 FPS you're getting a new picture roughly every 83 milliseconds. It's hard to judge how much to steer when the car has already moved by the time you see the result. That's the part I most want to improve.
-
+The biggest drop comes when you take the wheel. At 12 FPS you're getting a new picture roughly every 83 milliseconds.
 ## Playing on a touchscreen
 
 ![An in-game capture of the tap prompt during the crusher escape on the Find X10](docs/escape-prompt.jpg)
