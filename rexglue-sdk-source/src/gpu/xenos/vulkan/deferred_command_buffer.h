@@ -33,9 +33,10 @@ class DeferredCommandBuffer {
   void Reset();
   struct PassSample {
     u32 width, height, colors, depth, draws;
+    u32 stencil_from_color = 0, stencil_from_depth = 0;
   };
   struct PassTrace {
-    static constexpr u32 kLimit = 256;
+    static constexpr u32 kLimit = 1024;
     VkQueryPool pool;
     PFN_vkCmdWriteTimestamp write;
     std::vector<PassSample> passes;
@@ -248,8 +249,15 @@ class DeferredCommandBuffer {
     args.group_count_z = group_count_z;
   }
 
-  void CmdVkDraw(u32 vertex_count, u32 instance_count, u32 first_vertex, u32 first_instance) {
-    auto& args = *reinterpret_cast<ArgsVkDraw*>(WriteCommand(Command::kVkDraw, sizeof(ArgsVkDraw)));
+  enum class StencilSource { kNone, kColor, kDepth };
+  void CmdVkDraw(u32 vertex_count, u32 instance_count, u32 first_vertex, u32 first_instance,
+                 StencilSource stencil = StencilSource::kNone) {
+    // All three commands have the same payload and execute the same vkCmdDraw.
+    // Keep source information in the opcode so ordinary draws don't grow.
+    Command op = Command::kVkDraw;
+    if (stencil == StencilSource::kColor) op = Command::kVkDrawStencilFromColor;
+    if (stencil == StencilSource::kDepth) op = Command::kVkDrawStencilFromDepth;
+    auto& args = *reinterpret_cast<ArgsVkDraw*>(WriteCommand(op, sizeof(ArgsVkDraw)));
     args.vertex_count = vertex_count;
     args.instance_count = instance_count;
     args.first_vertex = first_vertex;
@@ -381,6 +389,8 @@ class DeferredCommandBuffer {
     kVkCopyQueryPoolResults,
     kVkDispatch,
     kVkDraw,
+    kVkDrawStencilFromColor,
+    kVkDrawStencilFromDepth,
     kVkDrawIndexed,
     kVkEndQuery,
     kVkEndRenderPass,

@@ -5620,16 +5620,19 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
       using Trace = DeferredCommandBuffer::PassTrace;
       if (auto& trace = command_buffer.pass_trace) {
         const u32 n = u32(trace->passes.size());
-        u64 times[Trace::kLimit * 2];
-        if (n && command_buffer.results(device, command_buffer.timer, 2, n * 2, sizeof(times),
-                                        times, sizeof(u64), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
-          std::fprintf(stderr, "VK PASSES count=%u\n", n);
+        std::vector<u64> times(n * 2);
+        if (n && command_buffer.results(device, command_buffer.timer, 2, n * 2,
+                                        times.size() * sizeof(u64), times.data(), sizeof(u64),
+                                        VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+          std::fprintf(stderr, "VK PASSES count=%u limit=%u\n", n, Trace::kLimit);
           for (u32 j = 0; j < n; ++j) {
             const auto& p = trace->passes[j];
             const u64 dt = (times[j*2+1] - times[j*2]) & command_buffer.tick_mask;
-            std::fprintf(stderr, "VK PASS %u %ux%u c%u d%u draws=%u us=%.0f\n", j,
-                         p.width, p.height, p.colors, p.depth, p.draws,
-                         double(dt) * command_buffer.period / 1000.0);
+            std::fprintf(stderr, "VK PASS %u %ux%u c%u d%u draws=%u us=%.0f "
+                                 "stencil_color=%u stencil_depth=%u\n",
+                         j, p.width, p.height, p.colors, p.depth, p.draws,
+                         double(dt) * command_buffer.period / 1000.0,
+                         p.stencil_from_color, p.stencil_from_depth);
           }
         }
         trace.reset();

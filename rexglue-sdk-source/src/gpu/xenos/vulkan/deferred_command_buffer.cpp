@@ -197,8 +197,14 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer, PassTrace* t
                           args.group_count_z);
       } break;
 
+      case Command::kVkDrawStencilFromColor:
+      case Command::kVkDrawStencilFromDepth:
       case Command::kVkDraw: {
-        if (sample) ++sample->draws;
+        if (sample) {
+          ++sample->draws;
+          sample->stencil_from_color += header.command == Command::kVkDrawStencilFromColor;
+          sample->stencil_from_depth += header.command == Command::kVkDrawStencilFromDepth;
+        }
         auto& args = *reinterpret_cast<const ArgsVkDraw*>(stream);
         dfn.vkCmdDraw(command_buffer, args.vertex_count, args.instance_count, args.first_vertex,
                       args.first_instance);

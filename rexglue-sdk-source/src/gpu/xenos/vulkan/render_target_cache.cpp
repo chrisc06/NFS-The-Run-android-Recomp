@@ -4931,6 +4931,12 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
           transfer_push_constants_set |= kTransferUsedPushConstantDwordAddressBit;
         }
 
+        auto stencil_source = DeferredCommandBuffer::StencilSource::kNone;
+        if (transfer_is_stencil_bit) {
+          stencil_source = source_vulkan_rt.GetKey().is_depth
+                               ? DeferredCommandBuffer::StencilSource::kDepth
+                               : DeferredCommandBuffer::StencilSource::kColor;
+        }
         for (u32 j = 0; j < transfer_sample_pipeline_count; ++j) {
           if (j) {
             command_processor_.BindExternalGraphicsPipeline(transfer_pipelines[j]);
@@ -4947,7 +4953,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
               command_buffer.CmdVkSetStencilWriteMask(VK_STENCIL_FACE_FRONT_AND_BACK,
                                                       transfer_stencil_bit);
             }
-            command_buffer.CmdVkDraw(transfer_vertex_count, 1, 0, 0);
+            command_buffer.CmdVkDraw(transfer_vertex_count, 1, 0, 0, stencil_source);
           }
         }
       }
