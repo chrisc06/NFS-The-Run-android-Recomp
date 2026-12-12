@@ -14,6 +14,7 @@
 #include <rex/filesystem/file_open.h>
 #include <rex/filesystem/file.h>
 #include <rex/filesystem/file_system.h>
+#include <rex/level_signal.h>
 #include <rex/logging/log_category.h>
 #include "kernel/categories.h"
 #include <rex/memory.h>
@@ -165,9 +166,18 @@ u32 NtCreateFile_entry(MappedU32 handle_out, u32 desired_access,
                                                                unbuffered);
     if (added) {
       handle = *added;
-      if (auto file = kernel::GetCurrent().GetObjectTable().Get(handle)) {
+      if (auto file = kernel::GetCurrent().GetObjectTable().Get<FileObject>(handle)) {
         InitializeFileObject(file.GetGuestAddress(), create_options,
                              root_file ? root_file.GetGuestAddress() : 0);
+#if REX_PLATFORM_ANDROID
+        if (file_action == filesystem::OpenAction::kOpened && !options.create_directory) {
+          if (root_file) {
+            NotifyLevelFileOpened(file->file->GetInfo().path);
+          } else {
+            NotifyLevelFileOpened(target_path);
+          }
+        }
+#endif
       }
     }
     result = ToXStatus(added);

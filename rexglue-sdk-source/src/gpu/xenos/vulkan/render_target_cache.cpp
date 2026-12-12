@@ -1477,9 +1477,11 @@ VkRenderPass VulkanRenderTargetCache::GetHostRenderTargetsRenderPass(RenderPassK
     attachment.flags = 0;
     attachment.format = GetDepthVulkanFormat(key.depth_format);
     attachment.samples = samples;
-    attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    attachment.loadOp = key.clear_on_load ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
     attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    attachment.stencilLoadOp = (key.clear_on_load || key.clear_stencil_on_load)
+                                   ? VK_ATTACHMENT_LOAD_OP_CLEAR
+                                   : VK_ATTACHMENT_LOAD_OP_LOAD;
     attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;
     attachment.initialLayout = VulkanRenderTarget::kDepthDrawLayout;
     attachment.finalLayout = VulkanRenderTarget::kDepthDrawLayout;
@@ -1508,7 +1510,7 @@ VkRenderPass VulkanRenderTargetCache::GetHostRenderTargetsRenderPass(RenderPassK
                             ? GetColorOwnershipTransferVulkanFormat(color_format, key.msaa_samples)
                             : GetColorVulkanFormat(color_format);
     attachment.samples = samples;
-    attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    attachment.loadOp = key.clear_on_load ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
     attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
@@ -4414,6 +4416,9 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
     VkImageView transfer_dest_view = dest_rt_key.is_depth ? dest_vulkan_rt.GetViewDepthStencil()
                                                           : dest_vulkan_rt.GetViewColorTransfer();
 
+    const bool classic = !(vulkan_device->GetProperties().dynamicRendering &&
+                           command_processor_.GetVulkanSettings().dynamic_rendering.Get());
+    const bool tile_clears = classic && command_processor_.GetVulkanSettings().tile_load_clears.Get();
     if (!current_transfers.empty()) {
       u32 dest_pitch_tiles = dest_rt_key.GetPitchTiles();
       bool dest_is_64bpp = dest_rt_key.Is64bpp();
@@ -4560,10 +4565,10 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
         }
       }
 #endif
-      // In a classic pass keep explicit stencil clears. Bound the render area
-      // to the union of destination rectangles, including all stencil bit draws.
-      const bool classic = !(vulkan_device->GetProperties().dynamicRendering &&
-                             command_processor_.GetVulkanSettings().dynamic_rendering.Get());
+      // A bounding box can contain holes. Only a single, exact stencil rectangle
+      // may replace the explicit clear with a tile load operation.
+      const bool single_stencil_rect = tile_clears && stencil_clear_rectangle_count == 1 &&
+                                       current_transfers.size() == 1;
       bool classic_area = false;
       if (classic && command_processor_.GetVulkanSettings().bounded_classic_draws.Get()) {
         const auto limit = transfer_framebuffer->host_extent;
@@ -4582,16 +4587,28 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
           }
         }
         if (right > left && bottom > top && right <= limit.width && bottom <= limit.height &&
-            (left || top || right < limit.width || bottom < limit.height)) {
+            (single_stencil_rect || left || top || right < limit.width || bottom < limit.height)) {
           tile_area = {{i32(left), i32(top)}, {u32(right - left), u32(bottom - top)}};
           classic_area = true;
         }
       }
+      VkRenderPass draw_pass = transfer_render_pass;
+      VkClearValue stencil_zero{};
+      const VkClearValue* load_clear = nullptr;
+      if (single_stencil_rect && classic_area) {
+        // Preserve the depth plane. The transfer uses a NOT_EQUAL depth test.
+        auto clear_key = transfer_render_pass_key;
+        clear_key.clear_stencil_on_load = 1;
+        if (VkRenderPass pass = GetHostRenderTargetsRenderPass(clear_key)) {
+          draw_pass = pass;
+          load_clear = &stencil_zero;
+        }
+      }
       command_processor_.SubmitBarriersAndEnterRenderTargetCacheRenderPass(
-          transfer_render_pass, transfer_framebuffer, transfer_dest_view, dest_rt_key.is_depth,
-          (bounded || classic_area) ? &tile_area : nullptr);
+          draw_pass, transfer_framebuffer, transfer_dest_view, dest_rt_key.is_depth,
+          (bounded || classic_area) ? &tile_area : nullptr, load_clear);
 
-      if (stencil_clear_rectangle_count && !bounded) {
+      if (stencil_clear_rectangle_count && !bounded && !load_clear) {
         VkClearAttachment* stencil_clear_attachment;
         VkClearRect* stencil_clear_rect_write_ptr;
         command_buffer.CmdVkClearAttachmentsEmplace(1, stencil_clear_attachment,
@@ -4939,8 +4956,6 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
     }
 
     if (resolve_clear_needed) {
-      command_processor_.SubmitBarriersAndEnterRenderTargetCacheRenderPass(
-          transfer_render_pass, transfer_framebuffer, transfer_dest_view, dest_rt_key.is_depth);
       VkClearAttachment resolve_clear_attachment;
       resolve_clear_attachment.colorAttachment = 0;
       resolve_clear_attachment.clearValue = {};
@@ -5058,6 +5073,26 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
           } break;
         }
       }
+      // The clear covers every sample of this single attachment inside the
+      // resolve rectangle. A load clear avoids fetching those tiles first.
+      const auto& rect = resolve_clear_rect.rect;
+      const auto limit = transfer_framebuffer->host_extent;
+      if (tile_clears && rect.extent.width && rect.extent.height &&
+          rect.offset.x >= 0 && rect.offset.y >= 0 &&
+          u64(rect.offset.x) + rect.extent.width <= limit.width &&
+          u64(rect.offset.y) + rect.extent.height <= limit.height) {
+        auto clear_key = transfer_render_pass_key;
+        clear_key.clear_on_load = 1;
+        if (VkRenderPass pass = GetHostRenderTargetsRenderPass(clear_key)) {
+          command_processor_.SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+              pass, transfer_framebuffer, transfer_dest_view, dest_rt_key.is_depth,
+              &rect, &resolve_clear_attachment.clearValue);
+          command_processor_.EndRenderPass();
+          continue;
+        }
+      }
+      command_processor_.SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+          transfer_render_pass, transfer_framebuffer, transfer_dest_view, dest_rt_key.is_depth);
       command_buffer.CmdVkClearAttachments(1, &resolve_clear_attachment, 1, &resolve_clear_rect);
     }
   }

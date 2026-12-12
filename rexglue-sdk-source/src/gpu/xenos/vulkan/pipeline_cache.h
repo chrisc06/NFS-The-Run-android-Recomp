@@ -52,6 +52,9 @@
 namespace rex::gpu::vulkan {
 
 class VulkanCommandProcessor;
+#if defined(__ANDROID__)
+template <typename Args> class LevelWarmup;
+#endif
 
 class VulkanPipelineCache {
  public:
@@ -79,6 +82,9 @@ class VulkanPipelineCache {
                                bool blocking);
   void ShutdownShaderStorage();
   void EndSubmission();
+#if defined(__ANDROID__)
+  void UpdateLevel();
+#endif
 
   VulkanShader* LoadShader(xenos::ShaderType shader_type, const u32* host_address, u32 dword_count);
   // Analyze shader microcode on the translator thread.
@@ -244,6 +250,10 @@ class VulkanPipelineCache {
     /** Owned by VulkanCommandProcessor, which must keep it alive while the cache is active. */
     std::atomic<const IPipelineLayoutProvider*> pipeline_layout{nullptr};
     std::atomic<bool> is_placeholder{false};
+#if defined(__ANDROID__)
+    // Command-processor thread only. Avoid hashing every draw.
+    mutable u32 last_level = UINT32_MAX;
+#endif
     Pipeline() = default;
     Pipeline(const IPipelineLayoutProvider* pipeline_layout_provider)
         : pipeline_layout(pipeline_layout_provider) {}
@@ -383,6 +393,12 @@ class VulkanPipelineCache {
     size_t vector_span_offset;
     size_t vector_span_length;
   };
+#if defined(__ANDROID__)
+  std::unique_ptr<LevelWarmup<PipelineCreationArguments>> level_warmup_;
+  VkPipelineCache level_driver_cache_ = VK_NULL_HANDLE;
+  void RecordUse(const std::pair<const PipelineDescription, Pipeline>& entry);
+#endif
+
   std::mutex layouts_mutex_;
   std::vector<VulkanShader::TranslatedTextureBinding> texture_binding_layouts_;
   /** Keys are XXH3 hashes of layouts, collisions resolved through texture_binding_layouts_. */

@@ -218,7 +218,7 @@ class VulkanCommandProcessor : public CommandProcessor {
   void SubmitBarriersAndEnterRenderTargetCacheRenderPass(
       VkRenderPass render_pass, const VulkanRenderTargetCache::Framebuffer* framebuffer,
       VkImageView transfer_dest_view, bool transfer_dest_is_depth,
-      const VkRect2D* transfer_area = nullptr);
+      const VkRect2D* transfer_area = nullptr, const VkClearValue* load_clear = nullptr);
   /**
    * Ends the render pass. Needed before anything outside the render pass scope, including
    * pipeline barriers that are not part of it. The submission must be open.

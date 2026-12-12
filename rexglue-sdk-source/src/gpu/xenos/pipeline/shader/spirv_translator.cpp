@@ -2647,7 +2647,8 @@ void SPIRVShaderTranslator::StartFragmentShaderBeforeMain() {
       float24_depth_conversion && !GetCurrentShader().IsDepthWritten();
   bool alpha_to_coverage_possible = !is_depth_only_fragment_shader_ &&
                                     GetCurrentShader().IsColorTargetWritten(0) &&
-                                    !IsExecutionModeEarlyFragmentTests();
+                                    !IsExecutionModeEarlyFragmentTests() &&
+                                    !GetSPIRVShaderModification().pixel.omit_alpha_to_mask;
 
   bool memexport_resolution_scaled = GetCurrentShader().GetMemExportEMWritten() &&
                                      (draw_resolution_scale_x_ > 1 || draw_resolution_scale_y_ > 1);

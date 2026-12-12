@@ -41,6 +41,8 @@ class VulkanSettings : public SettingOwner {
   REX_SETTING(bool, submit_on_primary_buffer_end, true,
               "Submit command buffer when PM4 primary buffer ends");
 #if defined(__ANDROID__)
+  REX_SETTING(bool, specialize_alpha_to_mask, false,
+              "Omit unused alpha-to-coverage outputs in Android pixel shaders", kRequiresRestart);
   REX_SETTING(bool, queue_pixel_exports, false,
               "Copy The Run's 220 KiB pixel exports from completed submissions on the marker thread",
               kRequiresRestart);
@@ -49,6 +51,8 @@ class VulkanSettings : public SettingOwner {
   REX_SETTING(bool, mali_bc3_astc, false,
               "Experimental lossy ASTC conversion for large BC3 textures on Mali", kRequiresRestart);
 #endif
+  REX_SETTING(bool, tile_load_clears, false,
+              "Use classic render pass load clears for exact transfer rectangles", kRequiresRestart);
   REX_SETTING(bool, bounded_classic_draws, false,
               "Restrict classic Vulkan draw passes to the accumulated scissor extent", kRequiresRestart);
   REX_SETTING(bool, dynamic_rendering, true,

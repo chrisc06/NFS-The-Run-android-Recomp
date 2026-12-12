@@ -466,3 +466,116 @@ diff --git a/pc/generated/nfs_splash/nfs_the_run_recomp.25.cpp b/pc/generated/nf
  }
  
  DEFINE_REX_FUNC(sub_833DF9D8) {
+diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.89.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.89.cpp
+--- a/pc/generated/nfs_main/nfs_the_run_recomp.89.cpp
++++ b/pc/generated/nfs_main/nfs_the_run_recomp.89.cpp
+@@ -1,4 +1,9 @@
+ #include "nfs_the_run_funcs.89.h"
++#if defined(__ANDROID__)
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#endif
+ 
+ DEFINE_REX_FUNC(sub_82CB3F88) {
+ 	REX_FUNC_PROLOGUE();
+@@ -1400,6 +1405,34 @@ loc_82D5F3B4:
+ 	// blt cr6,0x82d5f390
+ 	if (ctx.cr6.lt) goto loc_82D5F390;
+ loc_82D5F3C4:
++#if defined(__ANDROID__)
++	// Keep the full output rectangle for composition. Reduce only the
++	// engine's internal world allocation for the single, full-screen view.
++	{
++		static const bool reduced = [] {
++			const char* mode = std::getenv("NFS_ENGINE_SMALL_WORLD");
++			return mode && !std::strcmp(mode, "1");
++		}();
++		static const bool trace = std::getenv("NFS_ENGINE_TRACE") != nullptr;
++		if (trace && ctx.r7.u32) {
++			static thread_local u32 reports = 0;
++			if (reports < 3) {
++				++reports;
++				std::fprintf(stderr, "ENGINE views=%u origin=%u,%u max=%ux%u reduced=%u\n",
++				             ctx.r7.u32, unsigned(REX_LOAD_U16(ctx.r4.u32 + 16)),
++				             unsigned(REX_LOAD_U16(ctx.r4.u32 + 18)), ctx.r10.u32, ctx.r5.u32,
++				             unsigned(reduced));
++			}
++		}
++		if (reduced && ctx.r7.u32 == 1 && ctx.r10.u32 == 1280 &&
++		    (ctx.r5.u32 == 704 || ctx.r5.u32 == 720) &&
++		    (REX_LOAD_U32(ctx.r4.u32 + 16) == 0 ||
++		     (ctx.r5.u32 == 704 && REX_LOAD_U32(ctx.r4.u32 + 16) == 8))) {
++			ctx.r10.u64 = 960;
++			ctx.r5.u64 = ctx.r5.u32 * 3 / 4;
++		}
++	}
++#endif
+ 	// lwz r11,17816(r31)
+ 	ctx.r11.u64 = REX_LOAD_U32(ctx.r31.u32 + 17816);
+ 	// mr r27,r26
+diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.92.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.92.cpp
+--- a/pc/generated/nfs_main/nfs_the_run_recomp.92.cpp
++++ b/pc/generated/nfs_main/nfs_the_run_recomp.92.cpp
+@@ -1,4 +1,9 @@
+ #include "nfs_the_run_funcs.92.h"
++#if defined(__ANDROID__)
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#endif
+ 
+ DEFINE_REX_FUNC(sub_82CB4118) {
+ 	REX_FUNC_PROLOGUE();
+@@ -28850,6 +28855,16 @@ loc_83950E6C:
+ 	// stw r11,17924(r29)
+ 	REX_STORE_U32(ctx.r29.u32 + 17924, ctx.r11.u32);
+ loc_83950E74:
++#if defined(__ANDROID__)
++	if (std::getenv("NFS_ENGINE_TRACE")) {
++		const u32 settings = REX_LOAD_U32(ctx.r29.u32 + 17740);
++		std::fprintf(stderr, "ENGINE world=%ux%u tiles=%u shadow=%u\n",
++		             unsigned(REX_LOAD_U32(ctx.r29.u32 + 17816)),
++		             unsigned(REX_LOAD_U32(ctx.r29.u32 + 17820)),
++		             unsigned(REX_LOAD_U32(ctx.r29.u32 + 17924)),
++		             settings ? unsigned(REX_LOAD_U32(settings + 68)) : 0u);
++	}
++#endif
+ 	// lwz r30,17964(r29)
+ 	ctx.r30.u64 = REX_LOAD_U32(ctx.r29.u32 + 17964);
+ 	// cmplwi cr6,r30,0
+diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.99.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.99.cpp
+--- a/pc/generated/nfs_main/nfs_the_run_recomp.99.cpp
++++ b/pc/generated/nfs_main/nfs_the_run_recomp.99.cpp
+@@ -1,4 +1,9 @@
+ #include "nfs_the_run_funcs.99.h"
++#if defined(__ANDROID__)
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#endif
+ 
+ DEFINE_REX_FUNC(sub_82CB43A8) {
+ 	REX_FUNC_PROLOGUE();
+@@ -96,6 +101,21 @@ loc_82CBD520:
+ 	// bl 0x82cbf088
+ 	ctx.lr = 0x82CBD52C;
+ 	sub_82CBF088(ctx, base);
++#if defined(__ANDROID__)
++	// WorldRenderSettings has just been refreshed. Apply before the engine
++	// compares the settings and allocates its shadow surfaces and viewports.
++	{
++		const u32 settings = REX_LOAD_U32(ctx.r30.u32 + 17740);
++		const char* size = std::getenv("NFS_ENGINE_SHADOW_SIZE");
++		if (size && !std::strcmp(size, "512") && settings &&
++		    REX_LOAD_U32(settings) == 0x82C04B08 && REX_LOAD_U8(settings + 545) &&
++		    REX_LOAD_U32(settings + 68) == 1024) {
++			REX_STORE_U32(settings + 68, 512u);
++			std::fprintf(stderr, "ENGINE shadow=1024->512 slices=%u\n",
++			             unsigned(REX_LOAD_U32(settings + 76)));
++		}
++	}
++#endif
+ 	// lwz r11,17740(r30)
+ 	ctx.r11.u64 = REX_LOAD_U32(ctx.r30.u32 + 17740);
+ 	// li r9,1

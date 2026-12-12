@@ -1,0 +1,100 @@
+# Building The Run
+
+I use a Windows x64 machine for both builds. A short checkout path helps with the longer CMake filenames. Run the commands from the repository root in PowerShell.
+
+## What you need
+
+- Git, Python 3.10 or newer, CMake 3.25 or newer and Ninja on `PATH`.
+- The Windows x64 [ReXGlue 0.13.1 toolkit](https://github.com/rexglue/rexglue-sdk/releases/tag/v0.13.1). Keep its DLLs beside `rexglue.exe`. The toolkit generates C++ on the PC. The modified runtime that ships with the port is in [rexglue-sdk-source](../rexglue-sdk-source).
+- An extracted Xbox 360 copy of *Need for Speed: The Run*. The version I tested is the European release, title ID `4541094A`, media ID `264F3B05`. The generator checks the four executables before it runs. Other releases may place the same functions at different addresses.
+
+Put these files and folders from your own copy in `pc/assets`. The test build uses just the logo movie.
+
+```text
+pc/assets/
+    Default.xex
+    Engine.BuildInfo.xex
+    NFS.Main.xex
+    NFS.Splash.xex
+    NxeArt
+    Data/
+    Scripts/
+    Movies/LOGOS.wmv
+```
+
+## Generate the game code once
+
+```powershell
+python tools/dependencies.py
+python tools/generate.py --rexglue "C:\tools\rexglue\bin\rexglue.exe"
+python android-game/deploy.py
+```
+
+Change the example path to your copy of the toolkit. The first command checks out the [pinned dependencies](../tools/dependencies.json) and applies the [SDL Android event fix](../tools/sdl-android.patch). If you already have the matching ReXGlue checkout with all its submodules, you can pass `--local-sdk "C:\path\to\rexglue-sdk"` to reuse it.
+
+The second command generates four modules in `pc/generated`. The [partition maps](../tools/partitions) keep functions in the same files across builds. The script then applies [the port's fixes](../tools/guest.patch) and verifies all 15 edited C++ files. The PC build runs that check again after code generation. If a file has unexpected edits, save your changes and move `pc/generated` aside before regenerating.
+
+The last command checks the game data locally. On my copy it finds 141 files totaling about 8 GB. It only contacts a device when you supply `--install` and a serial.
+
+## Android
+
+I used JDK 25, Android SDK Platform `android-37.0`, Build Tools `36.0.0`, Platform Tools and NDK `29.0.14206865`. Set `JAVA_HOME` and `ANDROID_HOME` to the JDK and Android SDK directories. The build looks under `ANDROID_HOME\ndk` unless you set `ANDROID_NDK_HOME`.
+
+The APK targets ARM64 phones running Android 13 or later with Vulkan 1.1. I've tested the opening on a Find X10. Check the phone's page size first.
+
+```powershell
+$adb = Join-Path $env:ANDROID_HOME 'platform-tools\adb.exe'
+& $adb devices
+$serial = 'replace-with-your-device-serial'
+& $adb -s $serial shell getconf PAGESIZE
+```
+
+For `4096`, run `.\build-android.ps1 -Variant 4k`. For `16384`, run `.\build-android.ps1 -Variant 16k`. The script defaults to two compiler jobs. Use `-Jobs 4` if you have memory to spare.
+
+The script compiles the native modules, builds the Java activity, checks the ARM64 imports and signs a debug APK under `android-game/out`. It uses your local Android debug keystore and creates one if needed. The APK contains the recompiled code. The game data is transferred separately.
+
+```powershell
+python android-game/deploy.py --install --serial $serial
+```
+
+Keep the phone unlocked during the first install. The installer opens the app to create its folders, stops it, syncs the selected files and launches it again. It picks the APK for your phone's page size. If you built with experimental `-Thin`, also pass `--thin` to the installer.
+
+## PC comparison
+
+Use an x64 Visual Studio developer shell with the Windows SDK and Clang on `PATH`. I used Clang 21.1.8. These commands build against the included runtime so the Vulkan changes are available on PC too.
+
+```powershell
+$sdk = (Resolve-Path .\rexglue-sdk-source).Path.Replace('\', '/')
+Set-Location pc
+cmake --preset win-amd64 "-DREXSDK_DIR=$sdk" -DREXGLUE_BUILD_TESTS=OFF -DREXGLUE_ENABLE_TRACY=OFF
+cmake --build --preset win-amd64-release --parallel 4
+.\play.cmd
+```
+
+[play.cmd](../pc/play.cmd) starts the Release build in a 1280 by 720 window with the Vulkan settings used for the lighting tests. You start with your own profile. The test saves and shader caches stay local.
+
+## Preparing pipelines as levels load
+
+Android records the Vulkan pipelines used in each numbered level. On a later launch it still translates known shader variants at startup. Pipelines used in the menus or in more than one level stay in the startup batch. When the game opens a level's main bundle, a background worker builds the pipelines seen only in that level. A draw can take a queued job or wait for that specific pipeline if compilation is already in progress.
+
+The first visit teaches the cache. The game can still hitch when it needs a new pipeline. The index is local to the app and each rendering path has its own file. Multiple races can use the same bundle. This is a way to move compilation away from gameplay. It doesn't make a fully compiled frame cheaper.
+
+You can optionally include compatible pipeline descriptions and guest shaders from your own PC runs. Close the PC test build first so its cache has finished writing. Use one or more local `shaders/shareable` directories containing the matching `.xsh` and `.fbo.vk.xpso` pair. Run this from the repository root before packaging Android. The output folder must be new.
+
+```powershell
+python -m pip install xxhash
+python tools/merge_shader_seed.py --out android-game/out/shader-seed 'path/to/shaders/shareable'
+```
+
+The phone checks the records and merges compatible additions in memory. Keep the seed local with your other generated game data. The build works without it. Device-specific Vulkan driver cache blobs aren't portable.
+
+For a comparison, start the app from a stopped state. `--ez levelPreload false` restores the usual startup batch. The Android trace includes `VK SEED` counts and `VK LEVEL` lines for the learned index, queued work, successful builds and failures. The standalone [worker tests](../tests/level_warmup_test.cpp) can run without the game.
+
+Two separate renderer experiments are off by default. `--ez smallShadows true` caps the three 1024-pixel world shadow maps at 512 pixels. `--ez smallWorld true` tries a smaller internal world buffer for a single full-size view. `--ez engineTrace true` logs the view rectangle and tile count without changing either setting.
+
+## Where the changes live
+
+- [RunActivity.java](../android-game/RunActivity.java) handles touch input, the on-screen prompts and Android startup options. [main.cpp](../android-game/main.cpp) connects SDL to the game.
+- [The game manifest](../pc/nfs_the_run_manifest.toml) lists the entry point, modules and jump addresses.
+- [Vulkan rendering](../rexglue-sdk-source/src/gpu/xenos/vulkan) includes the GPU readback work. The queued readback path is enabled on the tested Find X10 model. Other devices use the original path by default. [The texture loader](../android-game/bc3_astc.comp) and [its build script](../android-game/build_bc3.py) are included with the compiled shader header.
+- The runtime is based on [ReXGlue 0.13.1](https://github.com/rexglue/rexglue-sdk/tree/0834472ee354e10b90555019c89a921dc14369f0). See the [runtime license](../rexglue-sdk-source/LICENSE) and [third-party notices](../rexglue-sdk-source/docs/site/pages/appendix/third-party.md). The optional PowerPC test tool binaries from upstream are omitted.

@@ -56,7 +56,10 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
       xenos::ColorRenderTargetFormat color_2_view_format : xenos::kColorRenderTargetFormatBits;
       xenos::ColorRenderTargetFormat color_3_view_format : xenos::kColorRenderTargetFormatBits;
       u32 color_rts_use_transfer_formats : 1;
-      u32 padding : 7;
+      // Only for single-attachment transfer passes. Load ops don't affect compatibility.
+      u32 clear_on_load : 1;
+      u32 clear_stencil_on_load : 1;
+      u32 padding : 5;
     };
     u32 key = 0;
     using Hasher = rex::KeyHasher<RenderPassKey>;

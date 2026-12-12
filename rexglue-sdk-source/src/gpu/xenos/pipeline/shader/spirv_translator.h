@@ -78,6 +78,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       /** Set for point primitives and clear for others when param_gen_enable is set. */
       u32 param_gen_point : 1;
       DepthStencilMode depth_stencil_mode : 3;
+      /** Zero keeps the dynamic coverage path used by existing pipeline caches. */
+      u32 omit_alpha_to_mask : 1;
     } pixel;
     u64 value = 0;
 

@@ -2,3 +2,5 @@
 * text=auto
 *.patch text eol=lf
 tools/partitions/** text eol=lf
+# Unified diffs prefix blank and tab-indented context lines with a space.
+tools/guest.patch whitespace=-blank-at-eol,-space-before-tab

@@ -13,7 +13,10 @@
 
 #include <algorithm>
 #if defined(__ANDROID__)
+#include <cstdlib>
 #include <fstream>
+#include <rex/level_signal.h>
+#include "gpu/xenos/vulkan/level_warmup.h"
 #include "gpu/xenos/host/vulkan/vulkan_instance.h"
 #endif
 
@@ -240,6 +243,9 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
   }
   storage_.pipeline_file_flush_needed = false;
   // 'XEPS'.
+  // Unsupported entries remain valid on disk. A filtered in-memory count
+  // would truncate unrelated pipelines after a skipped entry.
+  size_t valid_disk_descriptions = 0;
   const u32 pipeline_storage_magic = 0x53504558;
   const u32 pipeline_storage_magic_api = edram_fragment_shader_interlock ? 1u : 0u;
   const u32 pipeline_storage_version =
@@ -296,6 +302,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
               pipeline_stored_description.description.pixel_shader_modification);
         }
       }
+      valid_disk_descriptions = pipeline_storage_read_count;
       pipeline_stored_descriptions.resize(pipeline_storage_kept_count);
       if (pipeline_storage_skipped_unsupported_count || pipeline_storage_skipped_corrupted_count) {
         REXGPU_INFO(
@@ -369,6 +376,16 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
                                 sizeof(shader_storage_file_header));
   }
 
+#if defined(__ANDROID__)
+#include "gpu/xenos/vulkan/pipeline_seed.inc"
+  if (const char* enabled = std::getenv("NFS_LEVEL_PRELOAD");
+      enabled && std::string_view(enabled) == "1") {
+    auto level_path = pipeline_storage_file_path;
+    level_path += ".levels";
+    level_warmup_ = std::make_unique<LevelWarmup<PipelineCreationArguments>>(level_path);
+  }
+#endif
+
   for (const std::pair<u64, u64>& translation_needed : shader_translations_needed) {
     auto shader_it = shaders_.find(translation_needed.first);
     if (shader_it == shaders_.end()) {
@@ -422,6 +439,12 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
                                    : pipeline_description.depth_write_enable != 0;
     creation_arguments.priority = pipeline_priority::CalculatePipelinePriority(
         bound_rts, shader_writes_color_targets, shader_writes_depth);
+#if defined(__ANDROID__)
+    if (level_warmup_ &&
+        level_warmup_->Defer(pipeline_stored_description.description_hash, creation_arguments)) {
+      continue;
+    }
+#endif
     pipeline_creations.push_back(creation_arguments);
   }
 
@@ -550,7 +573,11 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
           }
         }
       }
-      destroy_cache(logical, driver_cache, nullptr);
+      if (level_warmup_) {
+        level_driver_cache_ = driver_cache;
+      } else {
+        destroy_cache(logical, driver_cache, nullptr);
+      }
     }
 #endif
     REXGPU_INFO("Created {} graphics pipelines from Vulkan storage ({} requested)",
@@ -564,8 +591,8 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
   platform::ResetStorageFile(
       storage_.pipeline_file, storage_.pipeline_file_path,
       static_cast<u64>(sizeof(pipeline_storage_file_header) +
-                       sizeof(PipelineStoredDescription) * pipeline_stored_descriptions.size()));
-  if (pipeline_stored_descriptions.empty()) {
+                       sizeof(PipelineStoredDescription) * valid_disk_descriptions));
+  if (!valid_disk_descriptions) {
     platform::ResetStorageFile(storage_.pipeline_file, storage_.pipeline_file_path, 0);
     pipeline_storage_file_header.magic = pipeline_storage_magic;
     pipeline_storage_file_header.magic_api = pipeline_storage_magic_api;
@@ -583,9 +610,41 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
   storage_.write_thread = rex::platform::Thread::Create({}, [this]() { StorageWriteThread(); });
   REX_ASSERT(storage_.write_thread != nullptr);
   storage_.write_thread->SetName("Vulkan Storage writer");
+#if defined(__ANDROID__)
+  if (level_warmup_) {
+    level_warmup_->Start([this](const PipelineCreationArguments& args) {
+      return CreatePipeline(args, VK_NULL_HANDLE, level_driver_cache_);
+    });
+  }
+#endif
 }
 
+#if defined(__ANDROID__)
+void VulkanPipelineCache::UpdateLevel() {
+  if (level_warmup_) level_warmup_->OnSwap(rex::GetActiveLevelId());
+}
+
+void VulkanPipelineCache::RecordUse(const std::pair<const PipelineDescription, Pipeline>& entry) {
+  if (level_warmup_ && entry.second.last_level != level_warmup_->level()) {
+    entry.second.last_level = level_warmup_->level();
+    level_warmup_->Seen(entry.first.GetHash());
+  }
+}
+#endif
+
 void VulkanPipelineCache::ShutdownShaderStorage() {
+#if defined(__ANDROID__)
+  // Join before releasing driver cache, shader modules or pipeline entries.
+  level_warmup_.reset();
+  if (level_driver_cache_) {
+    const auto* device = command_processor_.GetVulkanDevice();
+    const auto& fn = device->GetVulkanInstance()->GetFunctions();
+    auto destroy = reinterpret_cast<PFN_vkDestroyPipelineCache>(
+        fn.vkGetDeviceProcAddr(device->GetDevice(), "vkDestroyPipelineCache"));
+    destroy(device->GetDevice(), level_driver_cache_, nullptr);
+    level_driver_cache_ = VK_NULL_HANDLE;
+  }
+#endif
   storage_.Shutdown();
 }
 
@@ -838,6 +897,17 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentPixelShaderMo
         modification.pixel.depth_stencil_mode = DepthStencilMode::kNoModifiers;
       }
     }
+#if defined(__ANDROID__)
+    // Re-evaluate the mask enable on every draw. Alpha testing and shader kills
+    // are independent of the optional sample mask output.
+    if (modification.pixel.depth_stencil_mode == DepthStencilMode::kNoModifiers &&
+        shader.IsColorTargetWritten(0) && !shader.GetMemExportEMWritten() &&
+        !regs.Get<xenos::reg::RB_COLORCONTROL>().alpha_to_mask_enable &&
+        command_processor_.GetVulkanSettings().specialize_alpha_to_mask.Get() &&
+        command_processor_.GetVulkanDevice()->GetProperties().sampleRateShading) {
+      modification.pixel.omit_alpha_to_mask = 1;
+    }
+#endif
   }
 
   return modification;
@@ -932,6 +1002,9 @@ bool VulkanPipelineCache::ConfigurePipeline(
     const IPipelineLayoutProvider* last_pipeline_layout =
         last_pipeline_->second.pipeline_layout.load(std::memory_order_acquire);
     if (last_pipeline != VK_NULL_HANDLE && last_pipeline_layout != nullptr) {
+#if defined(__ANDROID__)
+      RecordUse(*last_pipeline_);
+#endif
       pipeline_out = last_pipeline;
       pipeline_layout_out = last_pipeline_layout;
       if (pipeline_handle_out) {
@@ -958,6 +1031,12 @@ bool VulkanPipelineCache::ConfigurePipeline(
   auto it = pipelines_.find(description);
   if (it != pipelines_.end()) {
     VkPipeline found_pipeline = it->second.pipeline.load(std::memory_order_acquire);
+#if defined(__ANDROID__)
+    if (!found_pipeline && level_warmup_) {
+      level_warmup_->ClaimForDraw(&*it);
+      found_pipeline = it->second.pipeline.load(std::memory_order_acquire);
+    }
+#endif
     if (found_pipeline == VK_NULL_HANDLE) {
       PipelineCreationArguments creation_arguments;
       if (!TryGetPipelineCreationArgumentsForDescription(description, &*it, creation_arguments) ||
@@ -969,6 +1048,9 @@ bool VulkanPipelineCache::ConfigurePipeline(
     const IPipelineLayoutProvider* found_pipeline_layout =
         it->second.pipeline_layout.load(std::memory_order_acquire);
     last_pipeline_ = &*it;
+#if defined(__ANDROID__)
+    RecordUse(*last_pipeline_);
+#endif
     pipeline_out = found_pipeline;
     pipeline_layout_out = found_pipeline_layout;
     if (pipeline_handle_out) {
@@ -1026,6 +1108,9 @@ bool VulkanPipelineCache::ConfigurePipeline(
     storage_.write_request_cond.notify_all();
   }
   last_pipeline_ = &pipeline;
+#if defined(__ANDROID__)
+  RecordUse(pipeline);
+#endif
   pipeline_out = pipeline.second.pipeline.load(std::memory_order_acquire);
   pipeline_layout_out = pipeline.second.pipeline_layout.load(std::memory_order_acquire);
   if (pipeline_handle_out) {
@@ -3224,6 +3309,14 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
   }
   bool was_placeholder =
       creation_arguments.pipeline->second.is_placeholder.load(std::memory_order_acquire);
+#if defined(__ANDROID__)
+  // A background preload has no placeholder. Publish its layout before the
+  // handle so the first acquiring draw cannot observe an incomplete pair.
+  if (!was_placeholder) {
+    creation_arguments.pipeline->second.pipeline_layout.store(creation_arguments.pipeline_layout,
+                                                              std::memory_order_release);
+  }
+#endif
   VkPipeline old_pipeline =
       creation_arguments.pipeline->second.pipeline.exchange(pipeline, std::memory_order_acq_rel);
   creation_arguments.pipeline->second.pipeline_layout.store(creation_arguments.pipeline_layout,

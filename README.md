@@ -32,4 +32,8 @@ The PC build is useful for checking the same scenes. On a Radeon it made it thro
 
 Right now the phone spends a lot of each frame waiting for the GPU to finish writing data the game needs. Reusing the buffers got rid of repeated allocations, but the wait is still there. The goal is a steady **30 FPS while driving** without bringing back the lighting and scenery bugs.
 
-This repository documents a work in progress. It doesn't include the game files or a playable download.
+## Building it yourself
+
+The [Android app](android-game), [PC host](pc), and [modified ReXGlue runtime](rexglue-sdk-source) are here. The [build guide](docs/build.md) walks through generating the C++ from your own Xbox 360 copy. Both builds use the same [game fixes](tools/guest.patch).
+
+I tested the European release with media ID `264F3B05`. There are no game files or ready-to-play downloads in this repo.

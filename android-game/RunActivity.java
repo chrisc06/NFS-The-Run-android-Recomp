@@ -44,25 +44,42 @@ public final class RunActivity extends SDLActivity {
             if(gold>32) return GOLD;
             return 0;
         }
-        static final int TITLE=-1, MENU=-2, DRIVE=-3;
-        static int screen(int[] frame,int[] patch) {
-            // Fixed 410 x 230 sample of the 16:9 game area, without the touch layer.
-            int okText=0, dialogText=0, orange=0, yellow=0, menu=0, speed=0, ticks=0;
-            for(int y=0;y<230;y++) for(int x=0;x<410;x++) {
+        static final int TITLE=-1, MENU=-2, DRIVE=-3, DRIVE_CONFIRMED=-4;
+
+        static int orangePixels(int[] frame,int left,int top,int width,int height) {
+            int count=0;
+            for(int y=top;y<top+height;y++) for(int x=left;x<left+width;x++) {
                 int rgb=frame[y*410+x],r=rgb>>16&255,g=rgb>>8&255,b=rgb&255;
-                if(r>175 && g>35 && g<180 && b<65) {
-                    if(x>=118 && x<=127 && y>=89 && y<=97) okText++;
-                    if(x>165 && x<277 && y>100 && y<145) orange++;
-                    if(x>43 && x<140 && y>16 && y<29) menu++;
-                }
-                if(x>=114 && x<=291 && y>=67 && y<=82 && Math.min(r,Math.min(g,b))>110) dialogText++;
-                if(y>82 && y<100 && x>128 && x<279 && r>185 && g>150 && b<75) yellow++;
-                // The speedometer is centred at (346,179) in the game area.
-                if(x>=333 && x<359 && y>=170 && y<186 && r>120 && g>120 && b>120) speed++;
-                if(x>=359 && x<374 && y>=158 && y<183 && r>125 && r*100>135*g && b<100) ticks++;
+                if(r>175 && g>35 && g<180 && b<65) count++;
             }
-            if(okText>=5 && dialogText>=45) return MENU;
-            if(orange>1300 && yellow>240) return TITLE;
+            return count;
+        }
+
+        static int screen(int[] frame,int[] patch) {
+            // Fixed 410 x 230 game sample. Read just the HUD and prompt regions.
+            if(orangePixels(frame,118,89,10,9)>=5) {
+                int dialogText=0;
+                for(int y=67;y<=82;y++) for(int x=114;x<=291;x++) {
+                    int c=frame[y*410+x];
+                    if((c>>16&255)>110 && (c>>8&255)>110 && (c&255)>110) dialogText++;
+                }
+                if(dialogText>=45) return MENU;
+            }
+            if(orangePixels(frame,166,101,111,44)>1300) {
+                int yellow=0;
+                for(int y=83;y<100;y++) for(int x=129;x<279;x++) {
+                    int c=frame[y*410+x];
+                    if((c>>16&255)>185 && (c>>8&255)>150 && (c&255)<75) yellow++;
+                }
+                if(yellow>240) return TITLE;
+            }
+            // The speedometer is centred at (346,179) in the game area.
+            int speed=0,ticks=0;
+            for(int y=158;y<186;y++) for(int x=333;x<374;x++) {
+                int rgb=frame[y*410+x],r=rgb>>16&255,g=rgb>>8&255,b=rgb&255;
+                if(x<359 && y>=170 && r>120 && g>120 && b>120) speed++;
+                if(x>=359 && y<183 && r>125 && r*100>135*g && b<100) ticks++;
+            }
             if(speed>=12 && ticks>=8) {
                 int rim=0;
                 for(int i=0;i<32;i++) {
@@ -77,10 +94,12 @@ public final class RunActivity extends SDLActivity {
                     }
                     if(peak>75 && peak>inner+30 && peak>outer+30) rim++;
                 }
+                // On a clear gauge, replace any stale escape prompt immediately.
+                if(rim>=12 && speed>=30 && ticks>=20) return DRIVE_CONFIRMED;
                 if(rim>=9) return DRIVE;
             }
             for(int y=0;y<28;y++) System.arraycopy(frame,(168+y)*410+177,patch,y*56,56);
-            if(menu>32) return MENU;
+            if(orangePixels(frame,44,17,96,12)>32) return MENU;
             int action=detect(patch);
             if(action!=0) return action;
             return 0;
@@ -108,6 +127,15 @@ public final class RunActivity extends SDLActivity {
             for(String key:new String[]{"HOME","XDG_DATA_HOME","XDG_CONFIG_HOME"})
                 android.system.Os.setenv(key,home,true);
             android.system.Os.setenv("XDG_CACHE_HOME",getCacheDir().getAbsolutePath(),true);
+            android.system.Os.setenv("NFS_LEVEL_PRELOAD",
+                    getIntent().getBooleanExtra("levelPreload", true) ? "1" : "0", true);
+            boolean smallShadows = getIntent().getBooleanExtra("smallShadows", false);
+            boolean smallWorld = getIntent().getBooleanExtra("smallWorld", false);
+            android.system.Os.setenv("NFS_ENGINE_SHADOW_SIZE", smallShadows ? "512" : "", true);
+            android.system.Os.setenv("NFS_ENGINE_SMALL_WORLD", smallWorld ? "1" : "0", true);
+            if (smallShadows || smallWorld || getIntent().getBooleanExtra("engineTrace", false))
+                android.system.Os.setenv("NFS_ENGINE_TRACE", "1", true);
+            else android.system.Os.unsetenv("NFS_ENGINE_TRACE");
         } catch(android.system.ErrnoException e) { throw new IllegalStateException(e); }
         File root=getExternalFilesDir(null);
         if(root==null) root=getFilesDir();
@@ -125,6 +153,9 @@ public final class RunActivity extends SDLActivity {
             String folder;
             while((folder=reader.readLine())!=null) new File(game,folder).mkdirs();
         } catch(IOException e) { throw new IllegalStateException(e); }
+        // This readback path has only been exercised on the Find X10.
+        boolean testedDevice="CPH2911".equals(android.os.Build.MODEL)
+                && "OP6659L1".equals(android.os.Build.DEVICE);
         return new String[]{"--app.cache_root="+prepareShaderCache().getAbsolutePath(),
             "--app.log_root="+new File(root,"logs").getAbsolutePath(),
             "--title.game_root="+game.getAbsolutePath(),"--title.entry=Default.xex",
@@ -135,31 +166,51 @@ public final class RunActivity extends SDLActivity {
             "--gpu.xenos.async_shader_compilation=false",
             // Cold-start comparison switches for the classic render pass path.
             "--gpu.vulkan.bounded_classic_draws="+getIntent().getBooleanExtra("boundedPasses",true),
-            "--gpu.vulkan.queue_pixel_exports="+getIntent().getBooleanExtra("queueExports",false),
+            "--gpu.vulkan.queue_pixel_exports="+getIntent().getBooleanExtra("queueExports",testedDevice),
+            "--gpu.vulkan.tile_load_clears="+getIntent().getBooleanExtra("tileClears",false),
+            "--gpu.vulkan.specialize_alpha_to_mask="+getIntent().getBooleanExtra("specializeAlpha",false),
             "--gpu.vulkan.profile_render_passes="+getIntent().getBooleanExtra("profilePasses",false),
             "--gpu.vulkan.dynamic_rendering=false","--gpu.vulkan.pipeline_creation_threads=2","--gpu.vulkan.async_skip_incomplete_frames=false",
             "--runtime.ignore_thread_affinities=true","--ui.fullscreen=true"};
     }
     private File prepareShaderCache() {
         File cache = new File(getFilesDir(), "pipeline-cache");
-        File storage = new File(cache, "shaders/shareable");
         try {
-            for (String name : getAssets().list("shader-seed")) {
-                java.nio.file.Files.createDirectories(storage.toPath());
-                File destination = new File(storage, name);
-                if (destination.exists()) continue;
-                File temporary = File.createTempFile("shader-", ".tmp", storage);
-                try (InputStream source = getAssets().open("shader-seed/" + name)) {
-                    java.nio.file.Files.copy(source, temporary.toPath(),
-                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-                    java.nio.file.Files.move(temporary.toPath(), destination.toPath(),
-                        java.nio.file.StandardCopyOption.ATOMIC_MOVE);
-                } finally {
-                    java.nio.file.Files.deleteIfExists(temporary.toPath());
+            // A new APK can omit the seed, or update it without changing versionCode.
+            android.system.Os.unsetenv("NFS_SHADER_SEED");
+            String[] names = {"4541094A.xsh", "4541094A.fbo.vk.xpso"};
+            String[] assets = getAssets().list("shader-seed");
+            if (assets == null || !java.util.Arrays.asList(assets).containsAll(java.util.Arrays.asList(names)))
+                return cache;
+
+            File storage = new File(getCacheDir(), "shader-seed");
+            java.nio.file.Files.createDirectories(storage.toPath());
+            File marker = new File(storage, "apk-update");
+            long update = getPackageManager().getPackageInfo(getPackageName(),
+                android.content.pm.PackageManager.PackageInfoFlags.of(0)).lastUpdateTime;
+            byte[] stamp = Long.toString(update).getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+            boolean ready = marker.isFile() &&
+                java.util.Arrays.equals(stamp, java.nio.file.Files.readAllBytes(marker.toPath()));
+            for (String name : names) ready &= new File(storage, name).length() > 0;
+            if (!ready) {
+                for (String name : names) {
+                    File temporary = File.createTempFile("shader-", ".tmp", storage);
+                    try (InputStream source = getAssets().open("shader-seed/" + name)) {
+                        java.nio.file.Files.copy(source, temporary.toPath(),
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                        java.nio.file.Files.move(temporary.toPath(), new File(storage, name).toPath(),
+                            java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    } finally {
+                        java.nio.file.Files.deleteIfExists(temporary.toPath());
+                    }
                 }
+                java.nio.file.Files.write(marker.toPath(), stamp);
             }
-        } catch (IOException e) {
-            android.util.Log.w("RunFiles", "Could not seed shader cache", e);
+            android.system.Os.setenv("NFS_SHADER_SEED", storage.getAbsolutePath(), true);
+        } catch (IOException | android.system.ErrnoException |
+                 android.content.pm.PackageManager.NameNotFoundException e) {
+            android.util.Log.w("RunFiles", "Could not prepare optional shader seed", e);
         }
         return cache;
     }
@@ -192,7 +243,9 @@ public final class RunActivity extends SDLActivity {
         void scanPrompt() {
             if(mode==PAD || !hasWindowFocus() || !isAttachedToWindow()) return;
             postDelayed(scan,mode==DRIVE?650:mode==MENU?350:180);
-            if(copying || mSurface==null) return;
+            // While a pedal or the stick is held, updateScreen keeps DRIVE locked.
+            // Avoid requesting a GPU readback whose result we would discard.
+            if(copying || mSurface==null || (mode==DRIVE && (stick>=0 || mask!=0))) return;
             Rect frame=mSurface.getHolder().getSurfaceFrame();
             int h=Math.min(frame.height(),Math.round(frame.width()*9f/16));
             if(h<100) return;
@@ -210,11 +263,13 @@ public final class RunActivity extends SDLActivity {
             } catch(IllegalArgumentException ex) { copying=false; }
         }
         void updateScreen(int value) {
+            boolean confirmedDrive=value==Prompt.DRIVE_CONFIRMED;
+            if(confirmedDrive) value=Prompt.DRIVE;
             if(value==lastSample) repeats++; else { lastSample=value; repeats=1; }
             // Keep Start held until release so a screen sample cannot cancel the press.
             if(value==Prompt.MENU && repeats>=2) cinematic=false;
             if(value==Prompt.MENU && (cinematic || repeats<2)) value=0;
-            if(value==Prompt.DRIVE && repeats<2) return;
+            if(value==Prompt.DRIVE && !confirmedDrive && repeats<2) return;
             if(mode==DRIVE && value!=Prompt.DRIVE) {
                 if(stick>=0 || mask!=0 || repeats<3) return;
             }

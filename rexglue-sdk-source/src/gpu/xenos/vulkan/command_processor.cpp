@@ -2246,6 +2246,9 @@ void VulkanCommandProcessor::OnGammaRampPWLValueWritten() {
 void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32 frontbuffer_width,
                                        u32 frontbuffer_height) {
   ++stats.swaps;
+#if defined(__ANDROID__)
+  if (pipeline_cache_) pipeline_cache_->UpdateLevel();
+#endif
   ReportFrameStats();
   REX_PROFILE_SCOPE("gpu");
   vertex_buffers_in_sync_[0] = 0;
@@ -2885,9 +2888,10 @@ bool VulkanCommandProcessor::PushBufferMemoryBarrier(
     return false;
   }
 
-  // Overlapping buffer ranges go into separate pipeline barrier commands.
+  // Only the current group can absorb a duplicate or require another split.
   for (const VkBufferMemoryBarrier& other_buffer_memory_barrier :
-       pending_barriers_buffer_memory_barriers_) {
+       std::span(pending_barriers_buffer_memory_barriers_)
+           .subspan(current_pending_barrier_.buffer_memory_barriers_offset)) {
     if (other_buffer_memory_barrier.buffer != buffer ||
         (size != VK_WHOLE_SIZE && offset + size <= other_buffer_memory_barrier.offset) ||
         (other_buffer_memory_barrier.size != VK_WHOLE_SIZE &&
@@ -2934,9 +2938,10 @@ bool VulkanCommandProcessor::PushImageMemoryBarrier(
     return false;
   }
 
-  // Overlapping image subresource ranges go into separate pipeline barrier commands.
+  // A transition can repeat after an intervening layout change in a sealed group.
   for (const VkImageMemoryBarrier& other_image_memory_barrier :
-       pending_barriers_image_memory_barriers_) {
+       std::span(pending_barriers_image_memory_barriers_)
+           .subspan(current_pending_barrier_.image_memory_barriers_offset)) {
     if (other_image_memory_barrier.image != image ||
         !(other_image_memory_barrier.subresourceRange.aspectMask & subresource_range.aspectMask) ||
         (subresource_range.levelCount != VK_REMAINING_MIP_LEVELS &&
@@ -3121,7 +3126,8 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
 void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
     VkRenderPass render_pass, const VulkanRenderTargetCache::Framebuffer* framebuffer,
     VkImageView transfer_dest_view, bool transfer_dest_is_depth,
-    const VkRect2D* transfer_area) {
+    const VkRect2D* transfer_area, const VkClearValue* load_clear) {
+  REX_ASSERT(!load_clear || transfer_area);
   // A bounded transfer needs its own load operation even on the same framebuffer.
   if (transfer_area) EndRenderPass();
   SubmitBarriers(false);
@@ -3218,8 +3224,8 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
     render_pass_begin_info.renderArea.offset.y = 0;
     render_pass_begin_info.renderArea.extent = framebuffer->host_extent;
     if (transfer_area) render_pass_begin_info.renderArea = *transfer_area;
-    render_pass_begin_info.clearValueCount = 0;
-    render_pass_begin_info.pClearValues = nullptr;
+    render_pass_begin_info.clearValueCount = load_clear ? 1u : 0u;
+    render_pass_begin_info.pClearValues = load_clear;
     deferred_command_buffer_.CmdVkBeginRenderPass(&render_pass_begin_info,
                                                   VK_SUBPASS_CONTENTS_INLINE, transfer_dest_is_depth ? 1u : 2u);
   }

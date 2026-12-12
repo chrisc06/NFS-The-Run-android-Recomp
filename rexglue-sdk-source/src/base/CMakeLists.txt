@@ -18,6 +18,7 @@ target_sources(
           input_source.cpp
           host_alloc.cpp
           key_chord.cpp
+          level_signal.cpp
           library_name.cpp
           lock_order.cpp
           log_file.cpp
