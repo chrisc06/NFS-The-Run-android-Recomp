@@ -681,27 +681,22 @@ diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.70.cpp b/pc/generated/nfs_
 diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.85.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.85.cpp
 --- a/pc/generated/nfs_main/nfs_the_run_recomp.85.cpp
 +++ b/pc/generated/nfs_main/nfs_the_run_recomp.85.cpp
-@@ -1,4 +1,9 @@
+@@ -1,4 +1,5 @@
  #include "nfs_the_run_funcs.85.h"
-+#if defined(__ANDROID__)
-+#include <cstdio>
-+#include <cstdlib>
-+#include <cstring>
-+#endif
++#include "../../src/world_grid.h"
  
  DEFINE_REX_FUNC(sub_82CB3008) {
  	REX_FUNC_PROLOGUE();
-@@ -10747,6 +10752,15 @@ loc_8310C6A8:
+@@ -10747,6 +10748,14 @@ loc_8310C6A8:
  	ctx.r11.s64 = 1280;
  	// li r10,704
  	ctx.r10.s64 = 704;
 +#if defined(__ANDROID__)
-+	// Match the device alias. Eight rows at each edge are reserved for overscan.
-+	if (const char* mode = std::getenv("NFS_ENGINE_SMALL_WORLD");
-+	    mode && !std::strcmp(mode, "1")) {
-+		ctx.r11.s64 = 960;
-+		ctx.r10.s64 = 528;
-+		std::fprintf(stderr, "ENGINE initial world=960x528\n");
++	// Match the render device, inset view and lighting grid.
++	if (const auto& grid = nfs::lighting::grid(); grid.width != nfs::lighting::stock.width) {
++		ctx.r11.s64 = grid.width;
++		ctx.r10.s64 = grid.height;
++		std::fprintf(stderr, "ENGINE initial world=%ux%u\n", grid.width, grid.height);
 +	}
 +#endif
  	// stw r11,104(r1)
@@ -754,7 +749,7 @@ diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.99.cpp b/pc/generated/nfs_
  
  DEFINE_REX_FUNC(sub_82CB43A8) {
  	REX_FUNC_PROLOGUE();
-@@ -96,6 +101,28 @@ loc_82CBD520:
+@@ -96,6 +101,35 @@ loc_82CBD520:
  	// bl 0x82cbf088
  	ctx.lr = 0x82CBD52C;
  	sub_82CBF088(ctx, base);
@@ -763,6 +758,13 @@ diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.99.cpp b/pc/generated/nfs_
 +	// compares the settings and allocates its shadow surfaces and viewports.
 +	{
 +		const u32 settings = REX_LOAD_U32(ctx.r30.u32 + 17740);
++		// Choose the game's full-screen lighting path before resources are built.
++		if (const char* mode = std::getenv("NFS_ENGINE_LINEAR_LIGHTS");
++		    mode && !std::strcmp(mode, "1") && settings &&
++		    REX_LOAD_U32(settings) == 0x82C04B08 && REX_LOAD_U8(settings + 466)) {
++			REX_STORE_U8(settings + 466, 0u);
++			std::fprintf(stderr, "ENGINE XenonOutdoorLightTilingEnable=0\n");
++		}
 +		// The engine has a built-in branch that skips all six reflection views.
 +		if (const char* mode = std::getenv("NFS_ENGINE_STATIC_ENV");
 +		    mode && !std::strcmp(mode, "1") && settings &&
@@ -786,41 +788,46 @@ diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.99.cpp b/pc/generated/nfs_
 diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.110.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.110.cpp
 --- a/pc/generated/nfs_main/nfs_the_run_recomp.110.cpp
 +++ b/pc/generated/nfs_main/nfs_the_run_recomp.110.cpp
-@@ -1,4 +1,9 @@
+@@ -1,4 +1,5 @@
  #include "nfs_the_run_funcs.110.h"
-+#if defined(__ANDROID__)
-+#include <cstdlib>
-+#include <cstring>
-+#include <cstdio>
-+#endif
++#include "../../src/world_grid.h"
  
  DEFINE_REX_FUNC(sub_82CB46B0) {
  	REX_FUNC_PROLOGUE();
-@@ -10584,6 +10589,24 @@ loc_82F4E780:
+@@ -10584,6 +10585,13 @@ loc_82F4E780:
  	REX_CALL_INDIRECT_FUNC(ctx.ctr.u32);
  	// cmplwi cr6,r3,704
  	ctx.cr6.Compare<u32>(ctx.r3.u32, 704, ctx.xer);
 +#if defined(__ANDROID__)
-+	// The stock 704-line target needs an eight-row border at both edges.
-+	// Preserve the same final pass for the equivalent 528-line surface.
-+	if (ctx.r3.u32 == 528) {
-+		static const bool reduced = [] {
-+			const char* mode = std::getenv("NFS_ENGINE_SMALL_WORLD");
-+			return mode && !std::strcmp(mode, "1");
-+		}();
-+		if (reduced) {
-+			ctx.cr6.Compare<u32>(ctx.r3.u32, 528, ctx.xer);
-+			static thread_local bool reported = false;
-+			if (!reported) {
-+				std::fprintf(stderr, "ENGINE border pass=528\n");
-+				reported = true;
-+			}
-+		}
++	// The engine's border pass recognizes only the stock 704-line view.
++	if (const auto& grid = nfs::lighting::grid();
++	    grid.width != nfs::lighting::stock.width && ctx.r3.u32 == grid.height) {
++		ctx.cr6.Compare<u32>(ctx.r3.u32, grid.height, ctx.xer);
 +	}
 +#endif
  	// bne cr6,0x82f4eb14
  	if (!ctx.cr6.eq) goto loc_82F4EB14;
  	// lhz r11,420(r30)
+@@ -10602,6 +10610,19 @@ loc_82F4E780:
+ 	ctx.fpscr.DisableFlushMode();
+ 	temp.u32 = REX_LOAD_U32(ctx.r10.u32 + 2584);
+ 	ctx.f31.f64 = f64(temp.f32);
++#if defined(__ANDROID__)
++	// The stock projection scales an eight-row bar to six rows at 544p.
++	// Use the real display height for both the projection and lower edge.
++	if (const auto& grid = nfs::lighting::grid(); grid.width != nfs::lighting::stock.width &&
++	    ctx.r11.u32 == grid.width && ctx.f31.f64 == nfs::lighting::stock.displayHeight()) {
++		static thread_local bool reported = false;
++		if (!reported) {
++			std::fprintf(stderr, "ENGINE border projection=%g->%u\n", ctx.f31.f64, grid.displayHeight());
++			reported = true;
++		}
++		ctx.f31.f64 = grid.displayHeight();
++	}
++#endif
+ 	// stfs f31,180(r1)
+ 	temp.f32 = f32(ctx.f31.f64);
+ 	REX_STACK_STORE_U32(ctx.r1.u32 + 180, temp.u32);
 diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.114.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.114.cpp
 --- a/pc/generated/nfs_main/nfs_the_run_recomp.114.cpp
 +++ b/pc/generated/nfs_main/nfs_the_run_recomp.114.cpp
@@ -914,27 +921,22 @@ diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.163.cpp b/pc/generated/nfs
 diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.209.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.209.cpp
 --- a/pc/generated/nfs_main/nfs_the_run_recomp.209.cpp
 +++ b/pc/generated/nfs_main/nfs_the_run_recomp.209.cpp
-@@ -1,4 +1,9 @@
+@@ -1,4 +1,5 @@
  #include "nfs_the_run_funcs.209.h"
-+#if defined(__ANDROID__)
-+#include <cstdio>
-+#include <cstdlib>
-+#include <cstring>
-+#endif
++#include "../../src/world_grid.h"
  
  DEFINE_REX_FUNC(sub_82CB7E28) {
  	REX_FUNC_PROLOGUE();
-@@ -5608,6 +5613,15 @@ loc_82F11358:
+@@ -5608,6 +5609,14 @@ loc_82F11358:
  	ctx.r26.s64 = 1280;
  	// li r27,720
  	ctx.r27.s64 = 720;
 +#if defined(__ANDROID__)
-+	// Size both back buffers and their 16-line-shorter alias together.
-+	if (const char* mode = std::getenv("NFS_ENGINE_SMALL_WORLD");
-+	    mode && !std::strcmp(mode, "1")) {
-+		ctx.r26.s64 = 960;
-+		ctx.r27.s64 = 544;
-+		std::fprintf(stderr, "ENGINE device=960x544\n");
++	// Match the render device, inset view and lighting grid.
++	if (const auto& grid = nfs::lighting::grid(); grid.width != nfs::lighting::stock.width) {
++		ctx.r26.s64 = grid.width;
++		ctx.r27.s64 = grid.displayHeight();
++		std::fprintf(stderr, "ENGINE device=%ux%u\n", grid.width, grid.displayHeight());
 +	}
 +#endif
  	// lfs f0,1924(r30)

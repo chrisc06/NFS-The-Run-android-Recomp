@@ -29,17 +29,7 @@ public final class RunActivity extends SDLActivity {
             }
             if(left>42 && right>42 && gap<22) return BOTH;
             if(blue>32) return BLUE;
-            if(red>32) {
-                // A red car can fill the patch. The action icon has a neutral rim.
-                int spill=0;
-                for(int y=4;y<=24;y++) for(int x=24;x<=44;x++) {
-                    int d=(x-34)*(x-34)+(y-14)*(y-14);
-                    if(d<49 || d>100) continue;
-                    int c=pixels[y*56+x],r=c>>16&255,g=c>>8&255,b=c&255;
-                    if(r>85 && r>g+48 && r>b+45 && Math.abs(g-b)<30) spill++;
-                }
-                if(spill<24) return RED;
-            }
+            if(red>32 && isolatedIcon(pixels,RED)) return RED;
             if(green>32) return GREEN;
             if(gold>32) return GOLD;
             return 0;
@@ -57,13 +47,14 @@ public final class RunActivity extends SDLActivity {
 
         static int screen(int[] frame,int[] patch) {
             // Fixed 410 x 230 game sample. Read just the HUD and prompt regions.
+            boolean dialog=false;
             if(orangePixels(frame,118,89,10,9)>=5) {
                 int dialogText=0;
                 for(int y=67;y<=82;y++) for(int x=114;x<=291;x++) {
                     int c=frame[y*410+x];
                     if((c>>16&255)>110 && (c>>8&255)>110 && (c&255)>110) dialogText++;
                 }
-                if(dialogText>=45) return MENU;
+                dialog=dialogText>=45;
             }
             if(orangePixels(frame,166,101,111,44)>1300) {
                 int yellow=0;
@@ -99,10 +90,27 @@ public final class RunActivity extends SDLActivity {
                 if(rim>=9) return DRIVE;
             }
             for(int y=0;y<28;y++) System.arraycopy(frame,(168+y)*410+177,patch,y*56,56);
-            if(orangePixels(frame,44,17,96,12)>32) return MENU;
+            // Orange flashes in the escape can look like a menu heading.
+            // Only override a menu hit for a small, isolated action icon.
             int action=detect(patch);
-            if(action!=0) return action;
-            return 0;
+            if(dialog || orangePixels(frame,44,17,96,12)>32) {
+                if(action==0 || !isolatedIcon(patch,action)) return MENU;
+            }
+            return action;
+        }
+        static boolean isolatedIcon(int[] patch,int action) {
+            if(action==BOTH) return false;
+            int spill=0;
+            for(int y=4;y<=24;y++) for(int x=24;x<=44;x++) {
+                int d=(x-34)*(x-34)+(y-14)*(y-14);
+                if(d<49 || d>100) continue;
+                int c=patch[y*56+x],r=c>>16&255,g=c>>8&255,b=c&255;
+                if((action==BLUE && b>75 && b>r+35 && b>g+18)
+                    || (action==RED && r>85 && r>g+48 && r>b+45 && Math.abs(g-b)<30)
+                    || (action==GREEN && g>80 && g>r+22 && g>b+22)
+                    || (action==GOLD && r>120 && g>95 && r>b+65 && g>b+45)) spill++;
+            }
+            return spill<24;
         }
     }
     // SDL otherwise selects FULL_USER for resizable windows and allows portrait.
@@ -122,6 +130,10 @@ public final class RunActivity extends SDLActivity {
         super.onPause();
     }
     @Override protected String[] getArguments() {
+        // Only the Find X10 has been measured with this combination.
+        // Each option can still be overridden independently at cold start.
+        boolean testedDevice="CPH2911".equals(android.os.Build.MODEL)
+                && "OP6659L1".equals(android.os.Build.DEVICE);
         try {
             String home=getFilesDir().getAbsolutePath();
             for(String key:new String[]{"HOME","XDG_DATA_HOME","XDG_CONFIG_HOME"})
@@ -130,9 +142,11 @@ public final class RunActivity extends SDLActivity {
             android.system.Os.setenv("NFS_LEVEL_PRELOAD",
                     getIntent().getBooleanExtra("levelPreload", true) ? "1" : "0", true);
             boolean smallShadows = getIntent().getBooleanExtra("smallShadows", false);
-            boolean smallWorld = getIntent().getBooleanExtra("smallWorld", false);
+            boolean smallWorld = getIntent().getBooleanExtra("smallWorld", testedDevice);
+            android.system.Os.setenv("NFS_ENGINE_LINEAR_LIGHTS",
+                    getIntent().getBooleanExtra("linearLights", testedDevice) ? "1" : "0", true);
             android.system.Os.setenv("NFS_ENGINE_STATIC_ENV",
-                    getIntent().getBooleanExtra("staticEnv", false) ? "1" : "0", true);
+                    getIntent().getBooleanExtra("staticEnv", testedDevice) ? "1" : "0", true);
             android.system.Os.setenv("NFS_ENGINE_SHADOW_SIZE", smallShadows ? "512" : "", true);
             android.system.Os.setenv("NFS_ENGINE_SMALL_WORLD", smallWorld ? "1" : "0", true);
             if (smallShadows || smallWorld || getIntent().getBooleanExtra("engineTrace", false))
@@ -155,9 +169,6 @@ public final class RunActivity extends SDLActivity {
             String folder;
             while((folder=reader.readLine())!=null) new File(game,folder).mkdirs();
         } catch(IOException e) { throw new IllegalStateException(e); }
-        // This readback path has only been exercised on the Find X10.
-        boolean testedDevice="CPH2911".equals(android.os.Build.MODEL)
-                && "OP6659L1".equals(android.os.Build.DEVICE);
         return new String[]{"--app.cache_root="+prepareShaderCache().getAbsolutePath(),
             "--app.log_root="+new File(root,"logs").getAbsolutePath(),
             "--title.game_root="+game.getAbsolutePath(),"--title.entry=Default.xex",
@@ -239,7 +250,9 @@ public final class RunActivity extends SDLActivity {
             @Override public void run() {
                 if(mode!=SCENE || gesture!=prompt || gesture<=0 || gesture==Prompt.BOTH) return;
                 send(mask==0?gesture:0);
-                postDelayed(this,105);
+                // Keep a press visible for at least one 12 FPS frame. Only
+                // repeat gestures finish faster. Pedal holds stay continuous.
+                postDelayed(this,84);
             }
         };
         void scanPrompt() {
@@ -268,14 +281,16 @@ public final class RunActivity extends SDLActivity {
             boolean confirmedDrive=value==Prompt.DRIVE_CONFIRMED;
             if(confirmedDrive) value=Prompt.DRIVE;
             if(value==lastSample) repeats++; else { lastSample=value; repeats=1; }
-            // Keep Start held until release so a screen sample cannot cancel the press.
+            // A flash must not cancel a held action. A new button or the
+            // speedometer still replaces the prompt immediately.
+            if(cinematic && value==Prompt.MENU && repeats<4) return;
             if(value==Prompt.MENU && repeats>=2) cinematic=false;
             if(value==Prompt.MENU && (cinematic || repeats<2)) value=0;
             if(value==Prompt.DRIVE && !confirmedDrive && repeats<2) return;
             if(mode==DRIVE && value!=Prompt.DRIVE) {
                 if(stick>=0 || mask!=0 || repeats<3) return;
             }
-            if(value==0 && prompt>0 && lastSample==0 && repeats<2) return;
+            if(value==0 && prompt>0 && repeats<(gesture==prompt ? 3 : 2)) return;
             if(value>0) cinematic=true;
             if(value==Prompt.DRIVE || value==Prompt.TITLE) cinematic=false;
             int next=value==Prompt.DRIVE?DRIVE:value==Prompt.MENU?MENU:SCENE;
@@ -319,7 +334,7 @@ public final class RunActivity extends SDLActivity {
                 else postDelayed(release,90);
             } else if(mode==SCENE && gesture>0 && gesture==prompt && gesture!=Prompt.BOTH &&
                       !getHandler().hasCallbacks(repeatAction)) {
-                postDelayed(repeatAction,210);
+                postDelayed(repeatAction,168);
             }
             return true;
         }

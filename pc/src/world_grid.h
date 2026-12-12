@@ -12,6 +12,8 @@ namespace nfs::lighting {
 struct Grid {
     unsigned width, height;
 
+    // Eight overscan rows above and below the visible surface.
+    constexpr unsigned displayHeight() const { return height + 16; }
     constexpr unsigned columns() const { return (width + 31) / 32; }
     constexpr unsigned rows() const { return (height + 31) / 32; }
     constexpr unsigned cells() const { return columns() * rows(); }
