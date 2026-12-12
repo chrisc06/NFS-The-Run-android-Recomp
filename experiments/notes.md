@@ -31,3 +31,11 @@ On a fresh launch, pass `--ez directMoves true` to try the game's existing singl
 The relocation caller normally uses a 256 KiB scratch buffer. Only downward, page-aligned, nonoverlapping moves of up to 1 MiB within one physical memory view can take the shortcut. The Vulkan fallback accepts the larger copy draws during the experiment. Check `ENGINE direct_moves` for the first three eligible moves and every 128th thereafter. Compare `MALI COPY gpu` addresses and byte counts between launches.
 
 The first 16 KiB move on the Find X10 took one GPU copy with the switch on and two with it off. Both short Altamont Pass driving samples ran near 30 FPS and showed incorrect vegetation. Neither timed window contained a queued vertex copy. Use a section with active transfers and comparable shader caches to measure any speedup. Run `tests/direct_moves_test.cpp` as a standalone C++17 test for range checks and byte comparisons.
+
+## Grass covering the road
+
+On a fresh Android launch, use `--ez hideScatteredMeshes true` to skip the terrain scatter draw. The option defaults to off. It overrides the loaded draw flag for that branch only and leaves the settings object, terrain generation, and render resolution alone. A regular cold start restores the original behavior.
+
+On Altamont Pass Rd, toggling this branch removed the grass covering the road while the larger roadside trees stayed visible. The workaround also hides correctly placed scattered vegetation. Incorrect colors and block patterns on the hills remain. The engine's debug mask display was already off.
+
+The Find X10 rendered 180 frames in 6.007 seconds after a checkpoint reset with the workaround and 180 in 6.012 seconds with normal drawing. These were short coasting samples at 960 x 544. They do not predict frame rates across the race.

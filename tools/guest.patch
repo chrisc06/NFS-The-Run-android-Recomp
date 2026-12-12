@@ -980,3 +980,29 @@ diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.161.cpp b/pc/generated/nfs
 +#endif
  	PPCRegister temp{};
  	u32 ea{};
+diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.245.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.245.cpp
+--- a/pc/generated/nfs_main/nfs_the_run_recomp.245.cpp
++++ b/pc/generated/nfs_main/nfs_the_run_recomp.245.cpp
+@@ -1,3 +1,6 @@
+ #include "nfs_the_run_funcs.245.h"
++#if defined(__ANDROID__)
++#include <cstdlib>
++#endif
+ 
+ DEFINE_REX_FUNC(sub_82CB9200) {
+@@ -11458,4 +11461,15 @@ loc_831BEA64:
+ 	// lbz r11,324(r11)
+ 	ctx.r11.u64 = REX_LOAD_U8(ctx.r11.u32 + 324);
++#if defined(__ANDROID__)
++    // VisualTerrainSettings::DrawMeshScatteringEnable at 0x831BEA74.
++    // Override only the loaded value so the normal cleanup branch still runs.
++    {
++        static const bool hide_scatter = [] {
++            const char* value = std::getenv("NFS_HIDE_SCATTERED_MESHES");
++            return value && value[0] == '1' && !value[1];
++        }();
++        if (hide_scatter) ctx.r11.u64 = 0;
++    }
++#endif
+ 	// cmplwi r11,0
+ 	ctx.cr0.Compare<u32>(ctx.r11.u32, 0, ctx.xer);
