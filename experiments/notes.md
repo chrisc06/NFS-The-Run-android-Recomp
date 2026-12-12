@@ -39,3 +39,13 @@ On a fresh Android launch, use `--ez hideScatteredMeshes true` to skip the terra
 On Altamont Pass Rd, toggling this branch removed the grass covering the road while the larger roadside trees stayed visible. The workaround also hides correctly placed scattered vegetation. Incorrect colors and block patterns on the hills remain. The engine's debug mask display was already off.
 
 The Find X10 rendered 180 frames in 6.007 seconds after a checkpoint reset with the workaround and 180 in 6.012 seconds with normal drawing. These were short coasting samples at 960 x 544. They do not predict frame rates across the race.
+
+## Altamont terrain colors on Mali
+
+The terrain compression shader reads 4 by 4 groups of texels and exports 16 bytes for each output fragment. On the Find X10, a 64 by 64 pass typically changed only 2,048 of the expected 8,192 eight-byte chunks. Replacing the address calculation moved the gaps without filling them.
+
+The Android Vulkan backend now requests a 1 by 1 fragment size and full sample shading for this single-sample shader on supported Mali devices. The original shader and its address calculation stay intact. The test combined both settings, so their individual effects are unknown.
+
+On Altamont Pass Rd the median rose to 8,192 changed chunks across 58 samples. The hills lost their rainbow patches with scatter drawing still enabled. Grass still appeared in the road. The optional scatter workaround above remains available.
+
+The diagnostic run recorded 522 swaps in 22.171 seconds of driving at 960 x 544 with a 960 x 528 world view. That works out to 23.54 FPS for this stretch. It was a visual check with an unmatched driving route and gives no measure of a speedup.

@@ -3227,18 +3227,33 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
   pipeline_create_info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
   pipeline_create_info.pNext = use_dynamic_rendering ? &pipeline_rendering_create_info : nullptr;
 #if defined(__ANDROID__)
-  // Coarse shading for depth-tested colour geometry only. Preserve sample-rate
-  // passes, memory exports, depth-only shadow maps, and screen-space/UI draws.
+  const auto& props = vulkan_device->GetProperties();
+  const bool supports_rate = (props.mali_2x2_samples & multisample_state.rasterizationSamples) &&
+                             !edram_fragment_shader_interlock && creation_arguments.pixel_shader &&
+                             !fragment_shader_override;
+  // Each terrain compression fragment exports a different 16-byte block.
+  // On the Find X10, omitting the rate state left 3 of 4 blocks untouched
+  // even though memory exports were already excluded from coarse shading.
+  const bool terrain_export =
+      supports_rate && multisample_state.rasterizationSamples == VK_SAMPLE_COUNT_1_BIT &&
+      props.sampleRateShading &&
+      creation_arguments.pixel_shader->GetShader().GetUcodeDataHash() == 0xB91835967D8A1CE0ull;
+  if (terrain_export) {
+    multisample_state.sampleShadingEnable = VK_TRUE;
+    multisample_state.minSampleShading = 1.0f;
+  }
+
+  // Coarse shading for depth-tested colour geometry only.
+  const bool coarse = supports_rate && !multisample_state.sampleShadingEnable &&
+                      depth_stencil_state.depthTestEnable &&
+                      depth_stencil_state.depthCompareOp != VK_COMPARE_OP_ALWAYS &&
+                      (description.render_pass_key.depth_and_color_used & 0x1E) &&
+                      !creation_arguments.pixel_shader->GetShader().GetMemExportEMWritten();
   VkPipelineFragmentShadingRateStateCreateInfoKHR rate_info{};
-  if ((vulkan_device->GetProperties().mali_2x2_samples & multisample_state.rasterizationSamples) &&
-      !edram_fragment_shader_interlock && !multisample_state.sampleShadingEnable &&
-      depth_stencil_state.depthTestEnable && depth_stencil_state.depthCompareOp != VK_COMPARE_OP_ALWAYS &&
-      (description.render_pass_key.depth_and_color_used & 0x1E) &&
-      creation_arguments.pixel_shader && !fragment_shader_override &&
-      !creation_arguments.pixel_shader->GetShader().GetMemExportEMWritten()) {
+  if (coarse || terrain_export) {
     rate_info.sType = VK_STRUCTURE_TYPE_PIPELINE_FRAGMENT_SHADING_RATE_STATE_CREATE_INFO_KHR;
     rate_info.pNext = pipeline_create_info.pNext;
-    rate_info.fragmentSize = {2, 2};
+    rate_info.fragmentSize = terrain_export ? VkExtent2D{1, 1} : VkExtent2D{2, 2};
     rate_info.combinerOps[0] = VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR;
     rate_info.combinerOps[1] = VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR;
     pipeline_create_info.pNext = &rate_info;
@@ -3278,7 +3293,7 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
       pipeline_create_info.pNext = rate_info.pNext;
       create_result = dfn.vkCreateGraphicsPipelines(device, driver_cache, 1,
                                                     &pipeline_create_info, nullptr, &pipeline);
-    } else if (create_result == VK_SUCCESS) {
+    } else if (coarse && create_result == VK_SUCCESS) {
       static std::atomic_uint coarse_pipelines{0};
       unsigned n = coarse_pipelines.fetch_add(1, std::memory_order_relaxed) + 1;
       if (n == 1 || n % 100 == 0) REXGPU_INFO("Mali 2x2 graphics pipelines {}", n);
