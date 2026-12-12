@@ -23,3 +23,11 @@ Check `VK ASYNC` for the number of queued snapshots and time spent waiting for b
 Use `--ez queueTransfers false` on a fresh Find X10 launch to restore the synchronous copy path. Other Android devices can opt in with `--ez queueTransfers true`. This switch only affects the vertex copy shader handled by the Android fallback. Leave `queueDeltas` unchanged when comparing runs.
 
 `VK TRANSFERS` reports how many copies ran and how many used the queue. `transfer_us` includes the cost of submitting those copies and waiting for staging space. Do not add it to `reuse_us` or GPU time. The worker logs the first completed copy and every 1,024th one after that. Compare sections with similar draw counts and copies per frame, excluding stopped cars and loading screens.
+
+## Direct buffer moves on the Find X10
+
+On a fresh launch, pass `--ez directMoves true` to try the game's existing single-draw copy routine for eligible relocations. The switch is off by default. It leaves the render size, lighting settings and pixel readback path unchanged.
+
+The relocation caller normally uses a 256 KiB scratch buffer. Only downward, page-aligned, nonoverlapping moves of up to 1 MiB within one physical memory view can take the shortcut. The Vulkan fallback accepts the larger copy draws during the experiment. Check `ENGINE direct_moves` for the first three eligible moves and every 128th thereafter. Compare `MALI COPY gpu` addresses and byte counts between launches.
+
+The first 16 KiB move on the Find X10 took one GPU copy with the switch on and two with it off. Both short Altamont Pass driving samples ran near 30 FPS and showed incorrect vegetation. Neither timed window contained a queued vertex copy. Use a section with active transfers and comparable shader caches to measure any speedup. Run `tests/direct_moves_test.cpp` as a standalone C++17 test for range checks and byte comparisons.

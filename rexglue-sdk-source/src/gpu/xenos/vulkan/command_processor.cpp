@@ -3728,8 +3728,15 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     // This shader emits two sets of four uint16x4 vectors per vertex.
     // Fetch swaps bytes in each dword, then yxwz reverses the halfwords.
     // The 8-in-16 export cancels the remaining swap, leaving a byte copy.
+    // The game's direct relocation path can issue one draw for up to 1 MiB.
+    // Leave the original 256 KiB bound in place outside this experiment.
+    static const u32 copy_vertex_limit = [] {
+      const char* mode = std::getenv("NFS_ENGINE_DIRECT_MOVES");
+      return mode && mode[0] == '1' && !mode[1] ? 16384u : 4096u;
+    }();
     if (memexport_used_vertex && vertex_shader->GetUcodeDataHash() == 0xA4827826E2589916ull &&
-        index_count && index_count <= 4096 && !regs.Get<i32>(xenos::Register::VGT_INDX_OFFSET)) {
+        index_count && index_count <= copy_vertex_limit &&
+        !regs.Get<i32>(xenos::Register::VGT_INDX_OFFSET)) {
       const auto fetch = regs.GetVertexFetch(95);
       const auto vs_base = regs.Get<xenos::reg::SQ_VS_CONST>().base;
       const auto stream = regs.GetMemExportStream(vs_base);

@@ -170,6 +170,8 @@ public final class RunActivity extends SDLActivity {
             android.system.Os.setenv("XDG_CACHE_HOME",getCacheDir().getAbsolutePath(),true);
             android.system.Os.setenv("NFS_LEVEL_PRELOAD",
                     getIntent().getBooleanExtra("levelPreload", true) ? "1" : "0", true);
+            android.system.Os.setenv("NFS_ENGINE_DIRECT_MOVES",
+                    testedDevice && getIntent().getBooleanExtra("directMoves", false) ? "1" : "0", true);
             boolean smallShadows = getIntent().getBooleanExtra("smallShadows", false);
             boolean smallWorld = getIntent().getBooleanExtra("smallWorld", testedDevice);
             android.system.Os.setenv("NFS_ENGINE_LINEAR_LIGHTS",
