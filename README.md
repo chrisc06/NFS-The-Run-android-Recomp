@@ -4,6 +4,9 @@ The Xbox 360 version of *The Run* boots on an OPPO Find X10. You can get out of 
 
 ![The opening getaway on the Find X10 with the touch controls visible](docs/getaway.jpg)
 
+Nob Hill preview :
+https://youtu.be/sSJUZD626xg?is=mp4vKbXVrvd_G9sD
+
 ## What it feels like
 
 The menus give a pretty good first impression. They run at about 30 FPS, the music plays smoothly and you can swipe through the options. The opening cinematic usually lands somewhere between 16 and 27 FPS. You can hear the scene carry on even when the picture starts to stutter.
