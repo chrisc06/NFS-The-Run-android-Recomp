@@ -1,0 +1,54 @@
+#version 450
+// BC3 -> ASTC 4x4 dual plane. One weight plane for RGB, one for alpha.
+// Use the binary subset of the 48-level endpoint code to avoid trit carries.
+uint endpoint(uint x) {
+  uint inv = uint(x >= 128u);
+  uint y = inv != 0u ? 255u-x : x;
+  uint q = min(7u,(y*63u+300u)/1024u);
+  uint base = (q*1040u)>>6u;
+  return inv | (q<<1u) | (uint(y>=base+3u)<<4u);
+}
+// ASTC contracts blue and reverses the endpoints if their decoded sum decreases.
+uint decodedSum(uvec3 e) {
+  uvec3 q = (e>>1)&7u;
+  uvec3 decoded = 16u*q+(q>>2)+(e>>4)*(5u+((q>>1)&1u));
+  decoded = mix(decoded,255u-decoded,notEqual(e&1u,uvec3(0)));
+  return decoded.x+decoded.y+decoded.z;
+}
+uvec3 rgb(uint v) {
+  uvec3 c = uvec3((v>>11)&31u,(v>>5)&63u,v&31u);
+  c = (c << uvec3(3,2,3)) | (c >> uvec3(2,4,2));
+  return uvec3(endpoint(c.x),endpoint(c.y),endpoint(c.z));
+}
+uvec4 encodeBlock(uvec4 bc) {
+  uvec3 c0=rgb(bc.z), c1=rgb(bc.z>>16);
+  bool flip=decodedSum(c0)>decodedSum(c1);
+  uvec3 a=flip?c1:c0, b=flip?c0:c1;
+  uint alpha0=bc.x&255u, alpha1=(bc.x>>8)&255u;
+  uint lo=alpha0>alpha1?alpha1:0u, hi=alpha0>alpha1?alpha0:255u;
+  uint g=a.y;
+  uint low=0x18442u | (a.x<<17) | (b.x<<23) | (g<<29);
+  uint high=(g>>3) | (b.y<<2) | (a.z<<8) | (b.z<<13)
+            | (endpoint(lo)<<19) | (endpoint(hi)<<25) | 0xc0000000u;
+  uvec2 weights=uvec2(0);
+  uint indices=(bc.x>>16)|(bc.y<<16);
+  for(uint i=0u;i<16u;i++){
+    uint idx=indices&7u;
+    indices=(indices>>3)|((bc.y>>16)<<29);
+    bc.y>>=3;
+    uint aw;
+    if(alpha0>alpha1){
+      aw=idx==0u?3u:(idx==1u?0u:((8u-idx)*3u+3u)/7u);
+    }else{
+      uint v=idx==0u?alpha0:(idx==1u?alpha1:(idx==6u?0u:(idx==7u?255u:
+              ((6u-idx)*alpha0+(idx-1u)*alpha1)/5u)));
+      aw=(v+42u)/85u;
+    }
+    uint cw=(0x9cu>>((bc.w&3u)*2u))&3u;
+    bc.w>>=2;
+    weights[i>>3] |= ((flip?3u-cw:cw) | (aw<<2)) << ((i&7u)*4u);
+  }
+  return uvec4(low,high,bitfieldReverse(weights.yx));
+}
+layout(local_size_x=1) in;
+void main(){ uvec4 dummy = encodeBlock(uvec4(0)); }

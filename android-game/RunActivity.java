@@ -1,0 +1,411 @@
+package local.nfs.run;
+import java.io.*;
+import android.graphics.*;
+import android.view.*;
+import android.os.Bundle;
+import org.libsdl.app.SDLActivity;
+
+public final class RunActivity extends SDLActivity {
+    private static native void touchPad(int buttons,int x,int y,int brake,int gas);
+    private Pad pad;
+
+    // Inspect only the SDL game surface. No system or touch overlay pixels are read.
+    static final class Prompt {
+        static final int BOTH=65536|131072, BLUE=16384, RED=8192, GREEN=4096, GOLD=32768;
+        static int detect(int[] pixels) {
+            int blue=0,red=0,green=0,gold=0,left=0,right=0,gap=0;
+            for(int y=7;y<21;y++) for(int x=13;x<56;x++) {
+                int rgb=pixels[y*56+x], r=(rgb>>16)&255,g=(rgb>>8)&255,b=rgb&255;
+                if(Math.min(r,Math.min(g,b))>180) {
+                    if(x>=26 && x<36) left++;
+                    if(x>=45 && x<55) right++;
+                    if(x>=37 && x<44) gap++;
+                }
+                if(x<29 || x>41 || y<9 || y>19) continue;
+                if(b>75 && b>r+35 && b>g+18) blue++;
+                if(r>85 && r>g+48 && r>b+45 && Math.abs(g-b)<30) red++;
+                if(g>80 && g>r+22 && g>b+22) green++;
+                if(r>120 && g>95 && r>b+65 && g>b+45) gold++;
+            }
+            if(left>42 && right>42 && gap<22) return BOTH;
+            if(blue>32) return BLUE;
+            if(red>32) {
+                // A red car can fill the patch. The action icon has a neutral rim.
+                int spill=0;
+                for(int y=4;y<=24;y++) for(int x=24;x<=44;x++) {
+                    int d=(x-34)*(x-34)+(y-14)*(y-14);
+                    if(d<49 || d>100) continue;
+                    int c=pixels[y*56+x],r=c>>16&255,g=c>>8&255,b=c&255;
+                    if(r>85 && r>g+48 && r>b+45 && Math.abs(g-b)<30) spill++;
+                }
+                if(spill<24) return RED;
+            }
+            if(green>32) return GREEN;
+            if(gold>32) return GOLD;
+            return 0;
+        }
+        static final int TITLE=-1, MENU=-2, DRIVE=-3;
+        static int screen(int[] frame,int[] patch) {
+            // Fixed 410 x 230 sample of the 16:9 game area, without the touch layer.
+            int okText=0, dialogText=0, orange=0, yellow=0, menu=0, speed=0, ticks=0;
+            for(int y=0;y<230;y++) for(int x=0;x<410;x++) {
+                int rgb=frame[y*410+x],r=rgb>>16&255,g=rgb>>8&255,b=rgb&255;
+                if(r>175 && g>35 && g<180 && b<65) {
+                    if(x>=118 && x<=127 && y>=89 && y<=97) okText++;
+                    if(x>165 && x<277 && y>100 && y<145) orange++;
+                    if(x>43 && x<140 && y>16 && y<29) menu++;
+                }
+                if(x>=114 && x<=291 && y>=67 && y<=82 && Math.min(r,Math.min(g,b))>110) dialogText++;
+                if(y>82 && y<100 && x>128 && x<279 && r>185 && g>150 && b<75) yellow++;
+                // The speedometer is centred at (346,179) in the game area.
+                if(x>=333 && x<359 && y>=170 && y<186 && r>120 && g>120 && b>120) speed++;
+                if(x>=359 && x<374 && y>=158 && y<183 && r>125 && r*100>135*g && b<100) ticks++;
+            }
+            if(okText>=5 && dialogText>=45) return MENU;
+            if(orange>1300 && yellow>240) return TITLE;
+            if(speed>=12 && ticks>=8) {
+                int rim=0;
+                for(int i=0;i<32;i++) {
+                    double angle=i*Math.PI/16, dx=Math.cos(angle),dy=Math.sin(angle);
+                    int inner=255,outer=255,peak=0;
+                    for(int d=18;d<=30;d++) {
+                        int c=frame[(179+(int)Math.round(dy*d))*410+346+(int)Math.round(dx*d)];
+                        int v=Math.min(c&255,Math.min(c>>8&255,c>>16&255));
+                        if(d<=20) inner=Math.min(inner,v);
+                        else if(d>=28) outer=Math.min(outer,v);
+                        else if(d>=22) peak=Math.max(peak,v);
+                    }
+                    if(peak>75 && peak>inner+30 && peak>outer+30) rim++;
+                }
+                if(rim>=9) return DRIVE;
+            }
+            for(int y=0;y<28;y++) System.arraycopy(frame,(168+y)*410+177,patch,y*56,56);
+            if(menu>32) return MENU;
+            int action=detect(patch);
+            if(action!=0) return action;
+            return 0;
+        }
+    }
+    // SDL otherwise selects FULL_USER for resizable windows and allows portrait.
+    @Override public void setOrientationBis(int w, int h, boolean resizable, String hint) {
+        setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+    }
+    @Override protected String[] getLibraries() { return new String[]{"SDL3","rexhid","main"}; }
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        if(mLayout==null) return;
+        pad=new Pad();
+        mLayout.addView(pad,new ViewGroup.LayoutParams(-1,-1));
+        pad.reset();
+    }
+    @Override protected void onPause() {
+        if(pad!=null) pad.reset();
+        super.onPause();
+    }
+    @Override protected String[] getArguments() {
+        try {
+            String home=getFilesDir().getAbsolutePath();
+            for(String key:new String[]{"HOME","XDG_DATA_HOME","XDG_CONFIG_HOME"})
+                android.system.Os.setenv(key,home,true);
+            android.system.Os.setenv("XDG_CACHE_HOME",getCacheDir().getAbsolutePath(),true);
+        } catch(android.system.ErrnoException e) { throw new IllegalStateException(e); }
+        File root=getExternalFilesDir(null);
+        if(root==null) root=getFilesDir();
+        File logs = new File(root, "logs");
+        if (logs.isDirectory() || logs.mkdirs()) {
+            try {
+                android.system.Os.setenv("NFS_ANDROID_TRACE", new File(logs, "trace.txt").getAbsolutePath(), true);
+            } catch (android.system.ErrnoException e) {
+                android.util.Log.w("RunFiles", "Could not enable native traces", e);
+            }
+        }
+        File game=new File(root,"game");
+        game.mkdirs();
+        try(BufferedReader reader=new BufferedReader(new InputStreamReader(getAssets().open("game-folders.txt")))) {
+            String folder;
+            while((folder=reader.readLine())!=null) new File(game,folder).mkdirs();
+        } catch(IOException e) { throw new IllegalStateException(e); }
+        return new String[]{"--app.cache_root="+prepareShaderCache().getAbsolutePath(),
+            "--app.log_root="+new File(root,"logs").getAbsolutePath(),
+            "--title.game_root="+game.getAbsolutePath(),"--title.entry=Default.xex",
+            "--gpu.xenos.occlusion_query_enable=false", "--apu.force_stereo=true", "--apu.max_queued_frames=16", "--gpu.driver=vulkan", "--gpu.xenos.depth_float24_convert_in_pixel_shader=false","--gpu.vulkan.require_fill_mode_non_solid=false",
+            "--gpu.vulkan.readback_memexport=true","--gpu.xenos.readback_memexport_fast="+getIntent().getBooleanExtra("fastExports",false),
+            "--gpu.xenos.readback_resolve="+(getIntent().getBooleanExtra("lightingReadback",true)?"fast":"none"),
+            "--gpu.vulkan.resolve_readback_limit=65536","--gpu.vulkan.resolve_readback_deferred=true",
+            "--gpu.xenos.async_shader_compilation=false",
+            // Cold-start comparison switches for the classic render pass path.
+            "--gpu.vulkan.bounded_classic_draws="+getIntent().getBooleanExtra("boundedPasses",true),
+            "--gpu.vulkan.queue_pixel_exports="+getIntent().getBooleanExtra("queueExports",false),
+            "--gpu.vulkan.profile_render_passes="+getIntent().getBooleanExtra("profilePasses",false),
+            "--gpu.vulkan.dynamic_rendering=false","--gpu.vulkan.pipeline_creation_threads=2","--gpu.vulkan.async_skip_incomplete_frames=false",
+            "--runtime.ignore_thread_affinities=true","--ui.fullscreen=true"};
+    }
+    private File prepareShaderCache() {
+        File cache = new File(getFilesDir(), "pipeline-cache");
+        File storage = new File(cache, "shaders/shareable");
+        try {
+            for (String name : getAssets().list("shader-seed")) {
+                java.nio.file.Files.createDirectories(storage.toPath());
+                File destination = new File(storage, name);
+                if (destination.exists()) continue;
+                File temporary = File.createTempFile("shader-", ".tmp", storage);
+                try (InputStream source = getAssets().open("shader-seed/" + name)) {
+                    java.nio.file.Files.copy(source, temporary.toPath(),
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    java.nio.file.Files.move(temporary.toPath(), destination.toPath(),
+                        java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+                } finally {
+                    java.nio.file.Files.deleteIfExists(temporary.toPath());
+                }
+            }
+        } catch (IOException e) {
+            android.util.Log.w("RunFiles", "Could not seed shader cache", e);
+        }
+        return cache;
+    }
+
+    private final class Pad extends View {
+        final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+        final String[] labels={"BACK","START","LB","RB","Y","X","B","A","BRAKE","GAS","▲","▼","◀","▶","LT + RT"};
+        final int[] bits={32,16,256,512,32768,16384,8192,4096,65536,131072,1,2,4,8,65536|131072};
+        final float[] px={.445f,.555f,.09f,.91f,.89f,.825f,.955f,.89f,.79f,.925f,.28f,.28f,.226f,.334f,.64f};
+        final float[] py={.09f,.09f,.36f,.25f,.40f,.53f,.53f,.66f,.855f,.855f,.565f,.80f,.683f,.683f,.855f};
+        final RectF[] box=new RectF[bits.length];
+        int mask,stick=-1;
+        float cx,cy,r,dx,dy;
+        static final int MENU=0, SCENE=1, DRIVE=2, PAD=3;
+        int mode=SCENE, prompt, gesture, generation, lastSample, repeats;
+        float startX,startY;
+        boolean selecting, copying, cinematic;
+        long responseTime;
+        final int[] pixels=new int[410*230], patch=new int[56*28];
+        final Bitmap sample=Bitmap.createBitmap(410,230,Bitmap.Config.ARGB_8888);
+        final Runnable scan=this::scanPrompt;
+        final Runnable release=()->send(0);
+        final Runnable repeatAction=new Runnable() {
+            @Override public void run() {
+                if(mode!=SCENE || gesture!=prompt || gesture<=0 || gesture==Prompt.BOTH) return;
+                send(mask==0?gesture:0);
+                postDelayed(this,105);
+            }
+        };
+        void scanPrompt() {
+            if(mode==PAD || !hasWindowFocus() || !isAttachedToWindow()) return;
+            postDelayed(scan,mode==DRIVE?650:mode==MENU?350:180);
+            if(copying || mSurface==null) return;
+            Rect frame=mSurface.getHolder().getSurfaceFrame();
+            int h=Math.min(frame.height(),Math.round(frame.width()*9f/16));
+            if(h<100) return;
+            int w=Math.min(frame.width(),Math.round(h*16f/9));
+            int x=(frame.width()-w)/2,y=(frame.height()-h)/2;
+            int epoch=generation;
+            copying=true;
+            try {
+                PixelCopy.request(mSurface,new Rect(x,y,x+w,y+h),sample,result->{
+                    copying=false;
+                    if(epoch!=generation || mode==PAD || result!=PixelCopy.SUCCESS) return;
+                    sample.getPixels(pixels,0,410,0,0,410,230);
+                    updateScreen(Prompt.screen(pixels,patch));
+                },getHandler());
+            } catch(IllegalArgumentException ex) { copying=false; }
+        }
+        void updateScreen(int value) {
+            if(value==lastSample) repeats++; else { lastSample=value; repeats=1; }
+            // Keep Start held until release so a screen sample cannot cancel the press.
+            if(value==Prompt.MENU && repeats>=2) cinematic=false;
+            if(value==Prompt.MENU && (cinematic || repeats<2)) value=0;
+            if(value==Prompt.DRIVE && repeats<2) return;
+            if(mode==DRIVE && value!=Prompt.DRIVE) {
+                if(stick>=0 || mask!=0 || repeats<3) return;
+            }
+            if(value==0 && prompt>0 && lastSample==0 && repeats<2) return;
+            if(value>0) cinematic=true;
+            if(value==Prompt.DRIVE || value==Prompt.TITLE) cinematic=false;
+            int next=value==Prompt.DRIVE?DRIVE:value==Prompt.MENU?MENU:SCENE;
+            if(mode==next && prompt==value) return;
+            reset(); mode=next; layoutPedals(); prompt=value; responseTime=0;
+            invalidate();
+        }
+        void send(int value) {
+            mask=value;
+            touchPad(value&65535,0,0,(value&65536)!=0?255:0,(value&131072)!=0?255:0);
+            invalidate();
+        }
+        boolean visible(int i) {
+            return mode==PAD || (mode==DRIVE && (i==1 || i==8 || i==9 || i==7 || i==5));
+        }
+        boolean gestureEvent(MotionEvent e,int action) {
+            float x=e.getX(), y=e.getY();
+            if(action==MotionEvent.ACTION_DOWN) {
+                removeCallbacks(repeatAction); removeCallbacks(release); send(0);
+                startX=x; startY=y; gesture=0;
+                if(prompt==Prompt.BOTH) gesture=Prompt.BOTH;
+                else if(prompt==Prompt.TITLE) gesture=16;
+                else if(prompt>0 && prompt!=Prompt.RED) gesture=prompt;
+                if(gesture!=0) { responseTime=android.os.SystemClock.uptimeMillis(); send(gesture); }
+            } else if(action==MotionEvent.ACTION_POINTER_DOWN && gesture==0) {
+                gesture=cinematic?Prompt.BOTH:8192;
+                send(gesture);
+            } else if(gesture==0 && (action==MotionEvent.ACTION_MOVE || action==MotionEvent.ACTION_UP)) {
+                float u=x-startX,v=y-startY;
+                if(prompt==Prompt.RED && v < -getHeight()*.065f) gesture=Prompt.RED;
+                else if(prompt<=0 && !cinematic) {
+                    if(Math.hypot(u,v)>getHeight()*.065f)
+                        gesture=Math.abs(u)>Math.abs(v)?(u<0?4:8):(v<0?1:2);
+                    else if(action==MotionEvent.ACTION_UP) gesture=4096;
+                }
+                if(gesture!=0) { responseTime=android.os.SystemClock.uptimeMillis(); send(gesture); }
+            }
+            if(action==MotionEvent.ACTION_UP) {
+                removeCallbacks(repeatAction);
+                if(gesture==Prompt.BOTH) send(0);
+                else postDelayed(release,90);
+            } else if(mode==SCENE && gesture>0 && gesture==prompt && gesture!=Prompt.BOTH &&
+                      !getHandler().hasCallbacks(repeatAction)) {
+                postDelayed(repeatAction,210);
+            }
+            return true;
+        }
+        Pad() {
+            super(RunActivity.this);
+            paint.setTextAlign(Paint.Align.CENTER);
+            paint.setTypeface(Typeface.DEFAULT_BOLD);
+            for(int i=0;i<box.length;i++) box[i]=new RectF();
+        }
+        @Override protected void onSizeChanged(int w,int h,int ow,int oh) {
+            cx=w*.115f; cy=h*.715f; r=h*.155f;
+            for(int i=0;i<box.length;i++) {
+                boolean pedal=(bits[i]&0x30000)!=0;
+                float a=i<2?h*.097f:pedal?Math.min(h*.122f,w*.065f):h*.058f;
+                float b=i<2?h*.045f:pedal?h*.079f:h*.058f;
+                box[i].set(w*px[i]-a,h*py[i]-b,w*px[i]+a,h*py[i]+b);
+            }
+            layoutPedals();
+            reset();
+        }
+        void layoutPedals() {
+            if(getWidth()==0) return;
+            // Keep the gauge unobstructed while driving.
+            float x=getWidth()*(mode==DRIVE?.625f:px[8]);
+            box[8].offsetTo(x-box[8].width()/2,box[8].top);
+        }
+        void reset() {
+            removeCallbacks(repeatAction); removeCallbacks(release);
+            gesture=0; selecting=false;
+            mask=0; stick=-1; dx=dy=0;
+            touchPad(0,0,0,0,0); invalidate();
+        }
+        @Override public void onWindowFocusChanged(boolean focused) {
+            super.onWindowFocusChanged(focused);
+            generation++; prompt=0; removeCallbacks(scan);
+            if(!focused) reset();
+            else if(mode!=PAD) post(scan);
+        }
+        @Override public boolean onTouchEvent(MotionEvent e) {
+            int action=e.getActionMasked(), index=e.getActionIndex();
+            if(action==MotionEvent.ACTION_CANCEL) { reset(); return true; }
+            if(action==MotionEvent.ACTION_DOWN) selecting=false;
+            // A three-finger tap toggles the complete pad without a permanent HUD.
+            if(action==MotionEvent.ACTION_POINTER_DOWN && e.getPointerCount()==3) {
+                reset(); selecting=true; generation++; prompt=0; repeats=0;
+                mode=mode==PAD?SCENE:PAD; layoutPedals();
+                removeCallbacks(scan);
+                if(mode!=PAD) post(scan);
+                return true;
+            }
+            if(selecting) return true;
+            if(mode==MENU || mode==SCENE) return gestureEvent(e,action);
+            if(action==MotionEvent.ACTION_UP) { reset(); return true; }
+            if(action==MotionEvent.ACTION_POINTER_UP && e.getPointerId(index)==stick) stick=-1;
+            if((action==MotionEvent.ACTION_DOWN || action==MotionEvent.ACTION_POINTER_DOWN)
+                    && stick<0 && Math.hypot(e.getX(index)-cx,e.getY(index)-cy)<r*1.35f)
+                stick=e.getPointerId(index);
+            mask=0; dx=dy=0;
+            for(int i=0;i<e.getPointerCount();i++) {
+                if(action==MotionEvent.ACTION_POINTER_UP && i==index) continue;
+                float x=e.getX(i), y=e.getY(i);
+                if(e.getPointerId(i)==stick) {
+                    float d=Math.max(r*.78f,(float)Math.hypot(x-cx,y-cy));
+                    dx=(x-cx)/d; dy=(y-cy)/d;
+                } else for(int j=0;j<box.length;j++) if(visible(j) && box[j].contains(x,y)) { mask|=bits[j]; break; }
+            }
+            touchPad(mask&65535,Math.round(dx*32767),Math.round(-dy*32767),
+                    (mask&65536)!=0?255:0,(mask&131072)!=0?255:0);
+            invalidate();
+            return true;
+        }
+        @Override protected void onDraw(Canvas c) {
+            float h=getHeight();
+            paint.setStyle(Paint.Style.FILL);
+            if(mode==SCENE || mode==MENU) {
+                if(prompt==0) return;
+                float mid=getWidth()*.5f;
+                if(prompt==Prompt.TITLE || prompt==Prompt.MENU) {
+                    String label=prompt==Prompt.TITLE?"TAP TO START":"Swipe to browse    ·    Tap to select";
+                    paint.setTextSize(h*.034f);
+                    float radius=paint.measureText(label)*.5f+h*.045f;
+                    float y=prompt==Prompt.TITLE?h*.69f:h*.91f;
+                    paint.setColor(0xe510151c);
+                    c.drawRoundRect(mid-radius,y-h*.043f,mid+radius,y+h*.043f,h*.043f,h*.043f,paint);
+                    paint.setColor(0xffffad47);
+                    c.drawText(label,mid,y-(paint.ascent()+paint.descent())/2,paint);
+                    return;
+                }
+                boolean hold=prompt==Prompt.BOTH, swipe=prompt==Prompt.RED;
+                long now=android.os.SystemClock.uptimeMillis();
+                float pulse=(now%900L)/900f;
+                float x=mid+h*(hold?.057f:.028f),y=h*.792f;
+                float radius=h*(hold?.093f:.074f);
+                boolean pressed=mask==prompt || now-responseTime<140;
+                paint.setColor(pressed?0xffe77909:0xff101720);
+                c.drawCircle(x,y,radius,paint);
+                paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(h*.005f);
+                paint.setColor(pressed?0xffffffff:0xffffa036);
+                c.drawCircle(x,y,radius,paint);
+                paint.setAlpha((int)(170*(1-pulse)));
+                c.drawCircle(x,y,radius+h*.034f*pulse,paint);
+                paint.setStyle(Paint.Style.FILL); paint.setColor(Color.WHITE);
+                paint.setTextSize(h*.034f);
+                String label=hold?(pressed?"HOLDING":"HOLD"):swipe?"SWIPE":"TAP";
+                c.drawText(label,x,y-(paint.ascent()+paint.descent())/2+(swipe?h*.017f:0),paint);
+                if(swipe) c.drawText("↑",x,y-h*(.012f+.024f*pulse),paint);
+                if(!hold) {
+                    paint.setTextSize(h*.029f);
+                    String tip=gesture==prompt && now-responseTime>180?"KEEP HOLDING":"Hold to repeat";
+                    paint.setColor(0xe510151c);
+                    c.drawRoundRect(x-h*.14f,y+h*.09f,x+h*.14f,y+h*.146f,h*.025f,h*.025f,paint);
+                    paint.setColor(Color.WHITE);
+                    c.drawText(tip,x,y+h*.118f-(paint.ascent()+paint.descent())/2,paint);
+                }
+                postInvalidateDelayed(50);
+                return;
+            } else {
+                paint.setColor(0x6608121c); c.drawCircle(cx,cy,r,paint);
+                paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(h*.003f);
+                paint.setColor(0x99ffffff); c.drawCircle(cx,cy,r,paint);
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(stick<0?0x88ffffff:0xffff971f);
+                c.drawCircle(cx+dx*r*.69f,cy+dy*r*.69f,r*.34f,paint);
+            }
+            for(int i=0;i<box.length;i++) {
+                if(!visible(i)) continue;
+                RectF b=box[i];
+                float corner=b.height()*(i<2||(bits[i]&0x30000)!=0?.24f:.5f);
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor((mask&bits[i])==bits[i]?0xdded7a00:0x7708121c);
+                c.drawRoundRect(b,corner,corner,paint);
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setColor(i==9?0xccff9a27:0x99ffffff);
+                c.drawRoundRect(b,corner,corner,paint);
+                paint.setStyle(Paint.Style.FILL); paint.setColor(0xeaffffff);
+                paint.setTextSize(h*(labels[i].length()>1?.034f:.046f));
+                c.drawText(mode==DRIVE && i==1?"Pause":labels[i],b.centerX(),b.centerY()-(paint.ascent()+paint.descent())/2,paint);
+            }
+        }
+    }
+}
+
+
+
+
+
