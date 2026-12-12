@@ -1,4 +1,3 @@
-from pathlib import Path
 import sys, re, subprocess, zipfile
 from build_paths import ROOT as root, OUT as out, game_files, game_folders, llvm_home
 

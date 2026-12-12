@@ -1,0 +1,468 @@
+diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.111.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.111.cpp
+--- a/pc/generated/nfs_main/nfs_the_run_recomp.111.cpp
++++ b/pc/generated/nfs_main/nfs_the_run_recomp.111.cpp
+@@ -1,3 +1,5 @@
++#include <atomic>
++#include <cstdio>
+ #include "nfs_the_run_funcs.111.h"
+ 
+ DEFINE_REX_FUNC(sub_82CB4960) {
+@@ -28,6 +30,7 @@ DEFINE_REX_FUNC(sub_82CBDCFC) {
+ 
+ DEFINE_REX_FUNC(sub_82CBE000) {
+ 	REX_FUNC_PROLOGUE();
++	{ static std::atomic_uint count{0}; const auto n=count.fetch_add(1,std::memory_order_relaxed); if(n<8 || n%100000==0) std::fprintf(stderr,"LOAD 82CBE000 n=%u lr=%08X args=%08X,%08X,%08X,%08X\n",n,static_cast<unsigned>(ctx.lr),ctx.r3.u32,ctx.r4.u32,ctx.r5.u32,ctx.r6.u32); }
+ 	u32 ea{};
+ 	// mflr r12
+ 	ctx.r12.u64 = ctx.lr;
+diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.145.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.145.cpp
+--- a/pc/generated/nfs_main/nfs_the_run_recomp.145.cpp
++++ b/pc/generated/nfs_main/nfs_the_run_recomp.145.cpp
+@@ -1,3 +1,5 @@
++#include <atomic>
++#include <cstdio>
+ #include "nfs_the_run_funcs.145.h"
+ 
+ DEFINE_REX_FUNC(sub_82CB60F0) {
+@@ -1160,7 +1162,13 @@ loc_82D4481C:
+ 	// ld r9,0(r3)
+ 	ctx.r9.u64 = REX_LOAD_U64(ctx.r3.u32 + 0);
+ 	// stwx r9,r4,r5
+-	REX_STORE_U32(ctx.r4.u32 + ctx.r5.u32, ctx.r9.u32);
++	if (ctx.r9.u32 == 0xDDDDDDDD || ctx.r4.u32 == 0xDDDDDDDD) {
++    static std::atomic_uint seen{0};
++    if (seen.fetch_add(1, std::memory_order_relaxed) < 16)
++      std::fprintf(stderr, "BAD PUSH head=%08X prev=%08X item=%08X link_offset=%u lr=%08X\n",
++                   ctx.r3.u32, ctx.r9.u32, ctx.r4.u32, ctx.r5.u32, static_cast<unsigned>(ctx.lr));
++  }
++  REX_STORE_U32(ctx.r4.u32 + ctx.r5.u32, ctx.r9.u32);
+ 	// lwsync 
+ 	std::atomic_thread_fence(std::memory_order_acq_rel);
+ 	// rldicl r11,r9,32,32
+diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.16.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.16.cpp
+--- a/pc/generated/nfs_main/nfs_the_run_recomp.16.cpp
++++ b/pc/generated/nfs_main/nfs_the_run_recomp.16.cpp
+@@ -1,3 +1,5 @@
++#include <cstdlib>
++#include <cstdio>
+ #include "nfs_the_run_funcs.16.h"
+ 
+ DEFINE_REX_FUNC(sub_82CB0938) {
+@@ -209,6 +211,11 @@ DEFINE_REX_FUNC(sub_82CCC9D0) {
+ 
+ DEFINE_REX_FUNC(sub_82CD7148) {
+ 	REX_FUNC_PROLOGUE();
++    // Diagnostic: the cinematic job can arrive after this context has been cleared.
++    if (!REX_LOAD_U32(ctx.r3.u32 + 13904) && std::getenv("NFS_TEST_EMPTY_CONTEXT")) {
++      std::fprintf(stderr, "EMPTY CONTEXT object=%08X lr=%08X\n", ctx.r3.u32, unsigned(ctx.lr));
++      return;
++    }
+ 	u32 ea{};
+ 	// mflr r12
+ 	ctx.r12.u64 = ctx.lr;
+diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.179.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.179.cpp
+--- a/pc/generated/nfs_main/nfs_the_run_recomp.179.cpp
++++ b/pc/generated/nfs_main/nfs_the_run_recomp.179.cpp
+@@ -1,3 +1,4 @@
++#include <cstdio>
+ #include "nfs_the_run_funcs.179.h"
+ 
+ DEFINE_REX_FUNC(sub_82CB6F20) {
+@@ -22198,6 +22199,7 @@ loc_835BCF30:
+ 
+ DEFINE_REX_FUNC(sub_8360A520) {
+ 	REX_FUNC_PROLOGUE();
++	std::fprintf(stderr,"MAIN terminate routine caller=%08X args=%08X,%08X\n",static_cast<unsigned>(ctx.lr),ctx.r3.u32,ctx.r4.u32);
+ 	u32 ea{};
+ 	// mflr r12
+ 	ctx.r12.u64 = ctx.lr;
+diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.180.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.180.cpp
+--- a/pc/generated/nfs_main/nfs_the_run_recomp.180.cpp
++++ b/pc/generated/nfs_main/nfs_the_run_recomp.180.cpp
+@@ -1,3 +1,8 @@
++#include <atomic>
++#if defined(__ANDROID__)
++#include <unistd.h>
++#endif
++#include <cstdio>
+ #include "nfs_the_run_funcs.180.h"
+ 
+ DEFINE_REX_FUNC(sub_82CB6F30) {
+@@ -2225,6 +2230,55 @@ loc_82DB924C:
+ 	// bl 0x833849f8
+ 	ctx.lr = 0x82DB9260;
+ 	sub_833849F8(ctx, base);
++#if defined(__ANDROID__)
++  // Leave the first short burst of failed job lookups responsive. Once idle,
++  // yield CPU time to the renderer and reset immediately when a job appears.
++  {
++    static thread_local unsigned empty_scans = 0;
++    if (ctx.r3.s32 != -1) {
++      empty_scans = 0;
++    } else if (++empty_scans == 64) {
++      empty_scans = 0;
++      usleep(100);
++    }
++  }
++#else
++  {
++    static std::atomic_uint scans{0};
++    static std::atomic_uint misses{0};
++    const unsigned scan_count = scans.fetch_add(1, std::memory_order_relaxed) + 1;
++    if (ctx.r3.s32 == -1) misses.fetch_add(1, std::memory_order_relaxed);
++    if ((scan_count & (scan_count - 1)) == 0) {
++      const auto table = REX_LOAD_U32(ctx.r31.u32 + 8);
++      const auto first_slots = REX_LOAD_U32(ctx.r31.u32 + 12);
++      const auto end_slots = first_slots + REX_LOAD_U32(ctx.r31.u32 + 16) * 16;
++      const auto mask = ctx.r28.u8;
++      unsigned occupied[2] = {};
++      unsigned matching[2] = {};
++      unsigned all_flags[2] = {};
++      for (u32 slot = 0; slot < end_slots; ++slot) {
++        const auto group = unsigned(slot >= first_slots);
++        const auto entry = REX_LOAD_U64(table + slot * 8);
++        if (entry >> 32) {
++          const auto flags = static_cast<u8>(entry >> 24);
++          ++occupied[group];
++          all_flags[group] |= flags;
++          if ((flags & mask) != 0) ++matching[group];
++          if (scan_count >= 65536 && occupied[group] <= 2) {
++            std::fprintf(stderr, "LOAD SLOT group=%u index=%u job=%08X flags=%02X priority=%06X\n",
++                         group, slot, static_cast<u32>(entry >> 32), flags, static_cast<u32>(entry & 0xFFFFFF));
++          }
++        }
++      }
++      std::fprintf(stderr, "LOAD ELIGIBILITY count=%u mask=%02X queued=%u group0=%u/%u/%02X group1=%u/%u/%02X\n",
++                   scan_count, mask, REX_LOAD_U32(ctx.r31.u32 + 4),
++                   occupied[0], matching[0], all_flags[0], occupied[1], matching[1], all_flags[1]);
++      std::fprintf(stderr, "LOAD SCAN count=%u misses=%u result=%d table=%08X\n",
++                   scan_count, misses.load(std::memory_order_relaxed), ctx.r3.s32,
++                   REX_LOAD_U32(ctx.r31.u32 + 8));
++    }
++  }
++#endif
+ 	// cmpwi cr6,r3,-1
+ 	ctx.cr6.Compare<i32>(ctx.r3.s32, -1, ctx.xer);
+ 	// beq cr6,0x82db9244
+diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.214.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.214.cpp
+--- a/pc/generated/nfs_main/nfs_the_run_recomp.214.cpp
++++ b/pc/generated/nfs_main/nfs_the_run_recomp.214.cpp
+@@ -1,3 +1,7 @@
++#include <chrono>
++#include <cstdlib>
++#include <cstdio>
++#include <mutex>
+ #include "nfs_the_run_funcs.214.h"
+ 
+ DEFINE_REX_FUNC(sub_82CB7E50) {
+@@ -46,7 +50,36 @@ DEFINE_REX_FUNC(sub_82CBF6C8) {
+ 	// li r4,1
+ 	ctx.r4.s64 = 1;
+ 	// b 0x83a48e48
+-	REX_MUSTTAIL return __imp__XamInputGetState(ctx, base);
++  const char* command = std::getenv("NFS_TEST_MAIN_INPUT");
++  if (!command) { REX_MUSTTAIL return __imp__XamInputGetState(ctx, base); }
++  const auto output = ctx.r5.u32;
++  __imp__XamInputGetState(ctx, base);
++  if (ctx.r3.u32 != 0 || !output) return;
++  using Clock = std::chrono::steady_clock;
++  static std::mutex lock;
++  static unsigned sequence = 0, buttons = 0, throttle = 0;
++  static Clock::time_point check_after{}, pressed_until{};
++  const auto now = Clock::now();
++  std::lock_guard guard(lock);
++  if (now >= check_after) {
++    check_after = now + std::chrono::milliseconds(80);
++    FILE* file = std::fopen(command, "rb");
++    if (file) {
++      unsigned next = 0, mask = 0, rt = 0, ms = 0;
++      if (std::fscanf(file, "%u %x %u %u", &next, &mask, &rt, &ms) == 4 && next > sequence) {
++        sequence = next;
++        buttons = mask & 0xFFFF;
++        throttle = rt > 255 ? 255 : rt;
++        pressed_until = now + std::chrono::milliseconds(ms > 20000 ? 20000 : ms);
++        std::fprintf(stderr, "TEST MAIN input seq=%u buttons=%04X right_trigger=%u\n", sequence, buttons, throttle);
++      }
++      std::fclose(file);
++    }
++  }
++  if (now < pressed_until) {
++    REX_STORE_U16(output + 4, REX_LOAD_U16(output + 4) | buttons);
++    if (throttle) REX_STORE_U8(output + 7, throttle);
++  }
+ }
+ 
+ DEFINE_REX_FUNC(sub_82CBFAB0) {
+diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.237.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.237.cpp
+--- a/pc/generated/nfs_main/nfs_the_run_recomp.237.cpp
++++ b/pc/generated/nfs_main/nfs_the_run_recomp.237.cpp
+@@ -1,3 +1,5 @@
++#include <atomic>
++#include <cstdio>
+ #include "nfs_the_run_funcs.237.h"
+ 
+ DEFINE_REX_FUNC(sub_82CB8858) {
+@@ -1079,6 +1081,12 @@ loc_82D446E8:
+ 	// rotlwi r31,r11,0
+ 	ctx.r31.u64 = __builtin_rotateleft32(ctx.r11.u32, 0);
+ 	// bl 0x82d44720
++  if ((ctx.r3.u32 & 7) || (ctx.r31.u32 & 7)) {
++    static std::atomic_uint seen{0};
++    if (seen.fetch_add(1, std::memory_order_relaxed) < 12)
++      std::fprintf(stderr, "BAD LINK node=%08X next=%08X word=%016llX caller=%08X\n",
++                   ctx.r3.u32,ctx.r31.u32,static_cast<unsigned long long>(ctx.r11.u64),static_cast<unsigned>(ctx.lr));
++  }
+ 	ctx.lr = 0x82D446F8;
+ 	sub_82D44720(ctx, base);
+ 	// mr r3,r31
+diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.252.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.252.cpp
+--- a/pc/generated/nfs_main/nfs_the_run_recomp.252.cpp
++++ b/pc/generated/nfs_main/nfs_the_run_recomp.252.cpp
+@@ -1,3 +1,5 @@
++#include <atomic>
++#include <cstdio>
+ #include "nfs_the_run_funcs.252.h"
+ 
+ DEFINE_REX_FUNC(sub_82CB9AE8) {
+@@ -16345,6 +16347,9 @@ loc_8337E3E0:
+ 
+ DEFINE_REX_FUNC(sub_833849F8) {
+ 	REX_FUNC_PROLOGUE();
++#if !defined(__ANDROID__)
++	{ static std::atomic_uint count{0}; const auto n=count.fetch_add(1,std::memory_order_relaxed); if(n<8 || n%100000==0) std::fprintf(stderr,"LOAD 833849F8 n=%u lr=%08X args=%08X,%08X,%08X,%08X\n",n,static_cast<unsigned>(ctx.lr),ctx.r3.u32,ctx.r4.u32,ctx.r5.u32,ctx.r6.u32); }
++#endif
+ 	u32 ea{};
+ 	// mflr r12
+ 	ctx.r12.u64 = ctx.lr;
+diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.30.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.30.cpp
+--- a/pc/generated/nfs_main/nfs_the_run_recomp.30.cpp
++++ b/pc/generated/nfs_main/nfs_the_run_recomp.30.cpp
+@@ -1,3 +1,4 @@
++#include <cstdio>
+ #include "nfs_the_run_funcs.30.h"
+ 
+ DEFINE_REX_FUNC(sub_82CB0FC0) {
+@@ -1233,6 +1234,12 @@ loc_82D44798:
+ 	// mtctr r11
+ 	ctx.ctr.u64 = ctx.r11.u64;
+ 	// bctrl 
++  if (ctx.ctr.u32 == 0) {
++    const auto job = ctx.r31.u32;
++    std::fprintf(stderr, "NULL JOB addr=%08X words=%08X,%08X,%08X,%08X,%08X,%08X\n", job,
++                 REX_LOAD_U32(job), REX_LOAD_U32(job + 4), REX_LOAD_U32(job + 8),
++                 REX_LOAD_U32(job + 12), REX_LOAD_U32(job + 16), REX_LOAD_U32(job + 20));
++  }
+ 	ctx.lr = 0x82D447C0;
+ 	REX_CALL_INDIRECT_FUNC(ctx.ctr.u32);
+ loc_82D447C0:
+diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.62.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.62.cpp
+--- a/pc/generated/nfs_main/nfs_the_run_recomp.62.cpp
++++ b/pc/generated/nfs_main/nfs_the_run_recomp.62.cpp
+@@ -1,3 +1,5 @@
++#include <atomic>
++#include <cstdio>
+ #include "nfs_the_run_funcs.62.h"
+ 
+ DEFINE_REX_FUNC(sub_82CB1FB0) {
+@@ -5327,7 +5329,24 @@ DEFINE_REX_FUNC(sub_82F0B810) {
+ 	REX_STORE_U64(ctx.r28.u32 + 0, ctx.r11.u64);
+ 	// bl 0x82da9fe0
+ 	ctx.lr = 0x82F0B9E8;
+-	sub_82DA9FE0(ctx, base);
++	{
++    static std::atomic_uint seen{0};
++    const auto context_address = ctx.r3.u32;
++    const auto begin = REX_LOAD_U32(context_address + 48);
++    sub_82DA9FE0(ctx, base);
++    const auto end = REX_LOAD_U32(context_address + 48);
++    if (seen.fetch_add(1, std::memory_order_relaxed) < 4) {
++      std::fprintf(stderr, "GPU GUEST PACKETS call=sub_82DA9FE0 context=%08X begin=%08X end=%08X\n",
++                   context_address, begin, end);
++      if (end > begin && end - begin <= 1024) {
++        unsigned logged = 0;
++        for (u32 address = begin + 4; address <= end && logged < 64; address += 4, ++logged) {
++          std::fprintf(stderr, "GPU GUEST WORD call=sub_82DA9FE0 offset=%u raw=%08X\n",
++                       logged, REX_LOAD_U32(address));
++        }
++      }
++    }
++  }
+ 	// subf r11,r29,r31
+ 	ctx.r11.u64 = ctx.r31.u64 - ctx.r29.u64;
+ 	// mr r3,r28
+@@ -5339,8 +5358,34 @@ DEFINE_REX_FUNC(sub_82F0B810) {
+ 	// li r4,1
+ 	ctx.r4.s64 = 1;
+ 	// bl 0x82de13a8
++  {
++    static std::atomic_uint seen{0};
++    if (seen.fetch_add(1, std::memory_order_relaxed) < 24) {
++      const auto slot = REX_STACK_LOAD_U32(ctx.r1.u32 + 84);
++      const auto value = REX_STACK_LOAD_U32(ctx.r1.u32 + 80);
++      std::fprintf(stderr, "GPU PUBLISH base=%08X flag_slot=%08X flag_word=%08X flag_idx=%08X marker_slot=%08X marker_idx=%08X marker_value=%08X\n",
++                   ctx.r29.u32, slot, value, ctx.r27.u32 >> 2, ctx.r31.u32, ctx.r5.u32, ctx.r6.u32);
++    }
++  }
+ 	ctx.lr = 0x82F0BA00;
+-	sub_82DE13A8(ctx, base);
++	{
++    static std::atomic_uint seen{0};
++    const auto context_address = ctx.r3.u32;
++    const auto begin = REX_LOAD_U32(context_address + 48);
++    sub_82DE13A8(ctx, base);
++    const auto end = REX_LOAD_U32(context_address + 48);
++    if (seen.fetch_add(1, std::memory_order_relaxed) < 4) {
++      std::fprintf(stderr, "GPU GUEST PACKETS call=sub_82DE13A8 context=%08X begin=%08X end=%08X\n",
++                   context_address, begin, end);
++      if (end > begin && end - begin <= 1024) {
++        unsigned logged = 0;
++        for (u32 address = begin + 4; address <= end && logged < 64; address += 4, ++logged) {
++          std::fprintf(stderr, "GPU GUEST WORD call=sub_82DE13A8 offset=%u raw=%08X\n",
++                       logged, REX_LOAD_U32(address));
++        }
++      }
++    }
++  }
+ 	// mr r3,r28
+ 	ctx.r3.u64 = ctx.r28.u64;
+ 	// li r6,0
+diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.67.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.67.cpp
+--- a/pc/generated/nfs_main/nfs_the_run_recomp.67.cpp
++++ b/pc/generated/nfs_main/nfs_the_run_recomp.67.cpp
+@@ -1,3 +1,4 @@
++#include <cstdio>
+ #include "nfs_the_run_funcs.67.h"
+ 
+ DEFINE_REX_FUNC(sub_82CB2240) {
+@@ -2877,6 +2878,7 @@ loc_82DE477C:
+ 	ctx.r4.u64 = ctx.r23.u64;
+ 	// bl 0x83a49d78
+ 	ctx.lr = 0x82DE47A4;
++	std::fprintf(stderr,"RING main VdInitializeRingBuffer lr=%08X address=%08X size_log2=%u\n",static_cast<unsigned>(ctx.lr),ctx.r3.u32,ctx.r4.u32);
+ 	__imp__VdInitializeRingBuffer(ctx, base);
+ 	// rlwinm r11,r25,23,9,31
+ 	ctx.r11.u64 = __builtin_rotateleft64(ctx.r25.u32 | (ctx.r25.u64 << 32), 23) & 0x7FFFFF;
+@@ -2908,6 +2910,7 @@ loc_82DE47BC:
+ 	ctx.r3.u64 = ctx.r10.u64 + ctx.r11.u64;
+ 	// bl 0x83a49d68
+ 	ctx.lr = 0x82DE47DC;
++	std::fprintf(stderr,"RING main VdEnableRingBufferRPtrWriteBack lr=%08X address=%08X size_log2=%u\n",static_cast<unsigned>(ctx.lr),ctx.r3.u32,ctx.r4.u32);
+ 	__imp__VdEnableRingBufferRPtrWriteBack(ctx, base);
+ 	// rlwinm r11,r28,0,0,29
+ 	ctx.r11.u64 = __builtin_rotateleft64(ctx.r28.u32 | (ctx.r28.u64 << 32), 0) & 0xFFFFFFFC;
+diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.7.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.7.cpp
+--- a/pc/generated/nfs_main/nfs_the_run_recomp.7.cpp
++++ b/pc/generated/nfs_main/nfs_the_run_recomp.7.cpp
+@@ -1,8 +1,11 @@
++#include <atomic>
++#include <cstdio>
+ #include "nfs_the_run_funcs.7.h"
+ 
+ DEFINE_REX_FUNC(sub_82CB03B8) {
+ 	REX_FUNC_PROLOGUE();
+ 	u32 ea{};
++  const auto event_handle = ctx.r3.u32;
+ 	// mflr r12
+ 	ctx.r12.u64 = ctx.lr;
+ 	// stw r12,-8(r1)
+@@ -16,6 +19,10 @@ DEFINE_REX_FUNC(sub_82CB03B8) {
+ 	// bl 0x83a48e28
+ 	ctx.lr = 0x82CB03CC;
+ 	__imp__NtSetEvent(ctx, base);
++  static std::atomic_uint signal_samples{0};
++  if (signal_samples.load(std::memory_order_relaxed) < 64 && signal_samples.fetch_add(1, std::memory_order_relaxed) < 64) {
++    std::fprintf(stderr, "EVENT SIGNAL handle=%08X status=%08X\n", event_handle, ctx.r3.u32);
++  }
+ 	// cmpwi r3,0
+ 	ctx.cr0.Compare<i32>(ctx.r3.s32, 0, ctx.xer);
+ 	// blt 0x82cb03dc
+diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.78.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.78.cpp
+--- a/pc/generated/nfs_main/nfs_the_run_recomp.78.cpp
++++ b/pc/generated/nfs_main/nfs_the_run_recomp.78.cpp
+@@ -1,3 +1,5 @@
++#include <atomic>
++#include <cstdio>
+ #include "nfs_the_run_funcs.78.h"
+ 
+ DEFINE_REX_FUNC(sub_82CB2B20) {
+@@ -1150,6 +1152,13 @@ DEFINE_REX_FUNC(sub_82D44D58) {
+ loc_82D44D58:
+ 	// ld r11,0(r3)
+ 	ctx.r11.u64 = REX_LOAD_U64(ctx.r3.u32 + 0);
++  if ((ctx.r11.u32 & 7) != 0) {
++    static std::atomic_uint seen{0};
++    if (seen.fetch_add(1, std::memory_order_relaxed) < 16) {
++      const auto q = ctx.r3.u32;
++      std::fprintf(stderr,"QUEUE before pop=%08X state=%016llX parent=%08X lr=%08X adjacent=%08X,%08X,%08X,%08X\n",q,static_cast<unsigned long long>(ctx.r11.u64),ctx.r4.u32,static_cast<unsigned>(ctx.lr),REX_LOAD_U32(q-8),REX_LOAD_U32(q-4),REX_LOAD_U32(q+8),REX_LOAD_U32(q+12));
++    }
++  }
+ 	// rldicl r10,r11,32,32
+ 	ctx.r10.u64 = __builtin_rotateleft64(ctx.r11.u64, 32) & 0xFFFFFFFF;
+ 	// addi r10,r10,1
+diff --git a/pc/generated/nfs_splash/nfs_the_run_recomp.23.cpp b/pc/generated/nfs_splash/nfs_the_run_recomp.23.cpp
+--- a/pc/generated/nfs_splash/nfs_the_run_recomp.23.cpp
++++ b/pc/generated/nfs_splash/nfs_the_run_recomp.23.cpp
+@@ -1,3 +1,4 @@
++#include <cstdio>
+ #include "nfs_the_run_funcs.23.h"
+ 
+ DEFINE_REX_FUNC(sub_83080E00) {
+@@ -3451,6 +3452,7 @@ loc_830DDB40:
+ 	ctx.r4.u64 = ctx.r23.u64;
+ 	// bl 0x8343bbf0
+ 	ctx.lr = 0x830DDB68;
++	std::fprintf(stderr,"RING splash VdInitializeRingBuffer lr=%08X address=%08X size_log2=%u\n",static_cast<unsigned>(ctx.lr),ctx.r3.u32,ctx.r4.u32);
+ 	__imp__VdInitializeRingBuffer(ctx, base);
+ 	// rlwinm r11,r25,23,9,31
+ 	ctx.r11.u64 = __builtin_rotateleft64(ctx.r25.u32 | (ctx.r25.u64 << 32), 23) & 0x7FFFFF;
+@@ -3482,6 +3484,7 @@ loc_830DDB80:
+ 	ctx.r3.u64 = ctx.r10.u64 + ctx.r11.u64;
+ 	// bl 0x8343bbe0
+ 	ctx.lr = 0x830DDBA0;
++	std::fprintf(stderr,"RING splash VdEnableRingBufferRPtrWriteBack lr=%08X address=%08X size_log2=%u\n",static_cast<unsigned>(ctx.lr),ctx.r3.u32,ctx.r4.u32);
+ 	__imp__VdEnableRingBufferRPtrWriteBack(ctx, base);
+ 	// rlwinm r11,r28,0,0,29
+ 	ctx.r11.u64 = __builtin_rotateleft64(ctx.r28.u32 | (ctx.r28.u64 << 32), 0) & 0xFFFFFFFC;
+diff --git a/pc/generated/nfs_splash/nfs_the_run_recomp.25.cpp b/pc/generated/nfs_splash/nfs_the_run_recomp.25.cpp
+--- a/pc/generated/nfs_splash/nfs_the_run_recomp.25.cpp
++++ b/pc/generated/nfs_splash/nfs_the_run_recomp.25.cpp
+@@ -1,3 +1,7 @@
++#include <chrono>
++#include <cstdlib>
++#include <cstdio>
++#include <mutex>
+ #include "nfs_the_run_funcs.25.h"
+ 
+ DEFINE_REX_FUNC(sub_83080E50) {
+@@ -29960,7 +29964,30 @@ DEFINE_REX_FUNC(sub_833DF940) {
+ 	// li r4,1
+ 	ctx.r4.s64 = 1;
+ 	// b 0x8343b990
+-	REX_MUSTTAIL return __imp__XamInputGetState(ctx, base);
++  const char* trigger = std::getenv("NFS_TEST_START_TRIGGER");
++  if (!trigger) { REX_MUSTTAIL return __imp__XamInputGetState(ctx, base); }
++  const auto output = ctx.r5.u32;
++  __imp__XamInputGetState(ctx, base);
++  if (ctx.r3.u32 != 0 || !output) return;
++  using Clock = std::chrono::steady_clock;
++  static std::mutex lock;
++  static bool fired = false;
++  static Clock::time_point check_after{}, pressed_until{};
++  const auto now = Clock::now();
++  std::lock_guard guard(lock);
++  if (!fired && now >= check_after) {
++    check_after = now + std::chrono::milliseconds(100);
++    FILE* marker = std::fopen(trigger, "rb");
++    if (marker) {
++      std::fclose(marker);
++      fired = true;
++      pressed_until = now + std::chrono::milliseconds(500);
++      std::fprintf(stderr, "TEST: pressed Start for 500 ms in splash input wrapper\n");
++    }
++  }
++  if (fired && now < pressed_until) {
++    REX_STORE_U16(output + 4, REX_LOAD_U16(output + 4) | 0x0010);
++  }
+ }
+ 
+ DEFINE_REX_FUNC(sub_833DF9D8) {
