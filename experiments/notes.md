@@ -17,3 +17,9 @@ In the stencil trial, 28 high-draw samples had a median of 312 stencil draws. Th
 On the tested Find X10, the normal build queues the 1 MiB pixel export and merges changed words after the GPU signals completion. Set `--ez queueDeltas false` on a fresh launch for the synchronous comparison. Other devices can opt in with `--ez queueDeltas true`. Leave geometry batching and pass profiling off when comparing the two runs.
 
 Check `VK ASYNC` for the number of queued snapshots and time spent waiting for buffer reuse or worker completion. Compare those waits with `VK EXPORT wait_us`. The totals cover one reporting interval, so divide by the corresponding `VK FRAME swaps` count for per-frame values. GPU and CPU timings overlap.
+
+## Vertex copy readback comparison
+
+Use `--ez queueTransfers false` on a fresh Find X10 launch to restore the synchronous copy path. Other Android devices can opt in with `--ez queueTransfers true`. This switch only affects the vertex copy shader handled by the Android fallback. Leave `queueDeltas` unchanged when comparing runs.
+
+`VK TRANSFERS` reports how many copies ran and how many used the queue. `transfer_us` includes the cost of submitting those copies and waiting for staging space. Do not add it to `reuse_us` or GPU time. The worker logs the first completed copy and every 1,024th one after that. Compare sections with similar draw counts and copies per frame, excluding stopped cars and loading screens.

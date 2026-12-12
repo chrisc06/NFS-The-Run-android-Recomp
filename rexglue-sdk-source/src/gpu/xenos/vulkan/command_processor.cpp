@@ -73,6 +73,8 @@ struct FrameStats {
   unsigned measured_batches = 0;
   unsigned grouped_uploads = 0, overlapping_uploads = 0;
   unsigned delta_queued = 0;
+  unsigned transfer_count = 0, transfer_queued = 0;
+  long long transfer_us = 0, transfer_bytes = 0;
   long long ring_wait_us = 0, retire_wait_us = 0;
   unsigned staging_allocations = 0, snapshot_count = 0;
   long long export_wait_us = 0, export_bytes = 0;
@@ -97,6 +99,10 @@ void ReportFrameStats() {
   if (stats.grouped_uploads || stats.overlapping_uploads) {
     std::fprintf(stderr, "VK GEOMETRY grouped=%u overlap=%u\n",
                  stats.grouped_uploads, stats.overlapping_uploads);
+  }
+  if (stats.transfer_count) {
+    std::fprintf(stderr, "VK TRANSFERS count=%u deferred=%u transfer_bytes=%lld transfer_us=%lld\n",
+                 stats.transfer_count, stats.transfer_queued, stats.transfer_bytes, stats.transfer_us);
   }
   if (stats.delta_queued || stats.ring_wait_us || stats.retire_wait_us) {
     std::fprintf(stderr, "VK ASYNC queued=%u reuse_us=%lld retire_us=%lld\n",
@@ -1809,7 +1815,7 @@ void VulkanCommandProcessor::RunMarkerWorker() {
     marker_changed_.wait(lock, [this] { return marker_stop_ || !marker_jobs_.empty(); });
     if (marker_jobs_.empty()) return;
     const auto job = marker_jobs_.front();
-    bool merged = false;
+    bool published = false;
     u32 updated = 0;
     lock.unlock();
     // The command thread retains this fence until the job is retired. A signal
@@ -1828,10 +1834,10 @@ void VulkanCommandProcessor::RunMarkerWorker() {
         if (auto* dst = GetPhysicalForWrite(physical_memory_, job.address, job.size)) {
           if (job.compare_snapshot) {
             updated = MergeExportDelta(dst, static_cast<const u8*>(src.mapping), job.size);
-            merged = true;
           } else {
             std::memcpy(dst, src.mapping, job.size);
           }
+          published = true;
         }
       } else {
         REXGPU_ERROR("Failed to invalidate queued pixel export");
@@ -1843,8 +1849,21 @@ void VulkanCommandProcessor::RunMarkerWorker() {
       REXGPU_ERROR("Vulkan completion marker wait failed ({})", int(status));
     }
     lock.lock();
+#if defined(__ANDROID__)
+    if (job.transfer_id) {
+      if (!published || job.transfer_id != transfers_completed_ + 1) {
+        REXGPU_ERROR("Vulkan transfer readback failed or out of order at {}", job.transfer_id);
+      } else {
+        ++transfers_completed_;
+        if (transfers_completed_ == 1 || !(transfers_completed_ % 1024)) {
+          std::fprintf(stderr, "VK TRANSFER_COMPLETE count=%llu\n",
+                       static_cast<unsigned long long>(transfers_completed_));
+        }
+      }
+    }
+#endif
     if (job.compare_snapshot) {
-      if (!merged) {
+      if (!published) {
         REXGPU_ERROR("Snapshot merge failed at submission {}", job.submission);
       } else {
         ++delta_completed_;
@@ -1896,6 +1915,10 @@ void VulkanCommandProcessor::ShutdownContext() {
   ReleaseExportStaging(export_snapshot_);
   for (auto& slot : queued_exports_) ReleaseExportStaging(slot);
   queued_export_index_ = 0;
+#if defined(__ANDROID__)
+  for (auto& slot : transfer_exports_) ReleaseExportStaging(slot);
+  transfers_issued_ = transfers_completed_ = 0;
+#endif
 
   for (auto& readback_pair : readback_buffers_) {
     ReadbackBuffer& readback = readback_pair.second;
@@ -3741,9 +3764,20 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
           memexport_ranges_.emplace_back(dst >> 2, bytes);
           const auto start = FrameClock::now();
           ++stats.exports;
-          const bool copied = IssueDrawMemexportReadbackFullPath(bytes);
-          stats.export_us += std::chrono::duration_cast<std::chrono::microseconds>(
+          // The GPU copy above remains visible to later GPU commands. Only
+          // publication to guest memory moves to the same FIFO as markers.
+          ExportSnapshot* slot = nullptr;
+          if (GetVulkanSettings().queue_transfer_exports.Get()) {
+            slot = &transfer_exports_[transfers_issued_ % transfer_exports_.size()];
+          }
+          const bool copied = IssueDrawMemexportReadbackFullPath(bytes, nullptr, slot);
+          const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
               FrameClock::now() - start).count();
+          stats.export_us += elapsed;
+          stats.transfer_us += elapsed;
+          stats.transfer_bytes += bytes;
+          ++stats.transfer_count;
+          if (slot && copied) ++stats.transfer_queued;
           memexport_ranges_.clear();
           if (!copied) return draw_fail("memexport_copy");
         }
@@ -4509,6 +4543,11 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size,
       std::lock_guard lock(marker_mutex_);
       marker_jobs_.push_back({allocation.submission, submissions_in_flight_fences_.back(),
                               address, queued, total_size, snapshot != nullptr});
+#if defined(__ANDROID__)
+      if (queued == &transfer_exports_[transfers_issued_ % transfer_exports_.size()]) {
+        marker_jobs_.back().transfer_id = ++transfers_issued_;
+      }
+#endif
     }
     marker_changed_.notify_one();
     if (snapshot) ++stats.delta_queued;

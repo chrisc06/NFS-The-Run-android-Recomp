@@ -563,6 +563,12 @@ class VulkanCommandProcessor : public CommandProcessor {
   // after WaitForMarkersThrough has retired the owning submission.
   ExportSnapshot queued_exports_[4];
   u32 queued_export_index_ = 0;
+#if defined(__ANDROID__)
+  // Streaming copies often arrive in bursts. Keep the two pixel snapshot
+  // halves together and avoid making their slots compete with these transfers.
+  std::array<ExportSnapshot, 16> transfer_exports_{};
+  u64 transfers_issued_ = 0, transfers_completed_ = 0;
+#endif
   struct MarkerJob {
     u64 submission;
     VkFence fence;
@@ -570,6 +576,9 @@ class VulkanCommandProcessor : public CommandProcessor {
     const ExportSnapshot* source = nullptr;
     u32 size = 0;
     bool compare_snapshot = false;
+#if defined(__ANDROID__)
+    u64 transfer_id = 0;
+#endif
   };
   std::mutex marker_mutex_;
   std::condition_variable marker_changed_;
