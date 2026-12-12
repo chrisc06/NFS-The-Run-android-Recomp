@@ -92,6 +92,21 @@ For a comparison, start the app from a stopped state. `--ez levelPreload false` 
 
 Two separate renderer experiments are off by default. `--ez smallShadows true` caps the three 1024-pixel world shadow maps at 512 pixels. `--ez smallWorld true` tries a smaller internal world buffer for a single full-size view. `--ez engineTrace true` logs the view rectangle and tile count without changing either setting.
 
+### Find X10 results
+
+I launched the opening sequence three times with the same app data. A local PC seed supplied 155 more shaders and 174 more compatible pipeline descriptions than the phone had on disk. The first launch started with an empty level index. The next two runs built these batches when the game opened the New Jersey bundle (4000).
+
+| Launch | Records at startup | Queued for the level | Built in background | Failed | Batch time |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First repeat | 221 | 192 | 192 | 0 | 26 ms |
+| Second repeat | 251 | 222 | 222 | 0 | 264 ms |
+
+The first repeat used the experimental 960 × 528 world buffer. The second used the normal 1280 × 704 buffer. The sets of pipelines differed, so the times aren't a comparison of the two resolutions. Both batches finished during loading. This verifies the preload path for the opening level. Other locations and the effect on frame pacing still need testing.
+
+For a separate shadow test, the median frame rate on the opening road was 12.0 FPS with 1024-pixel shadow maps and 12.6 FPS with 512-pixel maps. These were different stretches of the getaway, including time stopped on the road. I wouldn't trade shadow detail for that result. The 960 × 528 experiment did switch the engine from two tiles to one, but parts of the picture were offset or repeated.
+
+To check the preload, launch the same level twice without clearing app data. In the app's external files folder, look in `logs/trace.txt` for `VK LEVEL saved` on the first run. On the second, compare `deferred` at startup with the level's `queued`, `ready` and `failed` counts. A draw can take a job before the worker gets to it. In that case the background count can be lower than the queued count.
+
 ## Where the changes live
 
 - [RunActivity.java](../android-game/RunActivity.java) handles touch input, the on-screen prompts and Android startup options. [main.cpp](../android-game/main.cpp) connects SDL to the game.

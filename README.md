@@ -30,7 +30,13 @@ The Xbox 360 PowerPC code is recompiled ahead of time for ARM64. It runs locally
 
 The PC build is useful for checking the same scenes. On a Radeon it made it through the kitchen, car selection and the start of the Nob Hill race at around 30 FPS. The phone measurement above is from the opening getaway on the Find X10. Those are different scenes on different hardware.
 
-Right now the phone spends a lot of each frame waiting for the GPU to finish writing data the game needs. Reusing the buffers got rid of repeated allocations, but the wait is still there. The goal is a steady **30 FPS while driving** without bringing back the lighting and scenery bugs.
+## What changed in the latest build
+
+The phone now remembers which Vulkan pipelines it used in each level. On my latest run through the opening getaway, it prepared 222 of them in the background while Jack's loading screen was up. All 222 finished in 264 ms. That's the time spent building that batch. I haven't measured how much stutter it saves during a race yet.
+
+Driving is still the hard part. The opening road scene took about 83 ms per frame on the Find X10. To hit **30 FPS** it needs to fit into 33 ms. I tried halving the shadow map resolution and still got around 12 FPS. Dropping the internal resolution to 960 × 528 broke up the picture, so both experiments are off by default.
+
+The [test notes](docs/build.md#find-x10-results) cover the measurements and how to repeat them.
 
 ## Building it yourself
 
