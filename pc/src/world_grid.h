@@ -22,8 +22,9 @@ struct Grid {
 };
 
 inline constexpr Grid stock{1280, 704};
-inline constexpr Grid mobile{960, 528};
+inline constexpr Grid mobile{1024, 560};
 static_assert(stock.cells() == 880 && mobile.cells() <= stock.cells());
+static_assert(mobile.displayHeight() == 576 && mobile.columns() == 32 && mobile.rows() == 18);
 
 inline const Grid& grid() {
 #if defined(__ANDROID__)

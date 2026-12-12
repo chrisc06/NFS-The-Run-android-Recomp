@@ -94,7 +94,7 @@ For a comparison, start the app from a stopped state. `--ez levelPreload false` 
 
 ### Comparing depth clears on Android
 
-The Find X10 profile uses a 960 × 528 world view, linear outdoor lighting and direct Vulkan clears for the game's depth rectangles. These defaults require both model `CPH2911` and device `OP6659L1`. The shortcut only handles whole tiles with a known shader and draw state. When a stencil-only clear would lose depth data, the renderer uses the original draw.
+The Find X10 profile renders a 1024 × 560 world view inside a 1024 × 576 frame. Each of the two 512-pixel halves spans 16 columns of the lighting grid. The profile also uses linear outdoor lighting and direct Vulkan clears for the game's depth rectangles. These defaults require both model `CPH2911` and device `OP6659L1`. The shortcut only handles whole tiles with a known shader and draw state. When a stencil-only clear would lose depth data, the renderer uses the original draw.
 
 To compare the two paths, start with the game closed. Run the same route twice, changing `directClears` to `true` for the second run. Save the first trace before launching again.
 
