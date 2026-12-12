@@ -44,5 +44,20 @@ public final class PromptTest {
             Arrays.fill(frame, y*410+222, y*410+232, -1);
         }
         expect("two pedals", Prompt.BOTH);
+
+        Arrays.fill(frame, 0);
+        for (int y = 149; y < 154; y++) Arrays.fill(frame, y*410+188, y*410+221, 0xFFB96823);
+        expect("amber highlight without title", 0);
+        for (int y = 88; y < 126; y++) {
+            Arrays.fill(frame, y*410+76, y*410+106, 0xFF626262);
+            Arrays.fill(frame, y*410+274, y*410+304, 0xFF626262);
+        }
+        expect("retry selected", Prompt.MENU);
+        Arrays.fill(frame, 148*410, 165*410, 0);
+        expect("title without a selection", 0);
+        for (int y = 159; y < 163; y++) Arrays.fill(frame, y*410+186, y*410+224, 0xFFB96823);
+        expect("quit selected", Prompt.MENU);
+        Arrays.fill(frame, 78*410, 136*410, 0xFFE0E0E0);
+        expect("bright scenery with amber lights", 0);
     }
 }

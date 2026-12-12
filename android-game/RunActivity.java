@@ -36,6 +36,34 @@ public final class RunActivity extends SDLActivity {
         }
         static final int TITLE=-1, MENU=-2, DRIVE=-3, DRIVE_CONFIRMED=-4;
 
+        // The retry dialog uses a dim, centered heading instead of an orange
+        // corner title. Either of its two rows may have the amber selection.
+        static boolean retryMenu(int[] frame) {
+            int amber=0;
+            for(int y=148;y<=164;y++) {
+                if(y>154 && y<158) continue;
+                for(int x=182;x<246;x++) {
+                    int c=frame[y*410+x],r=c>>16&255,g=c>>8&255,b=c&255;
+                    if(r>115 && g>42 && r>g+28 && g>b+17) amber++;
+                }
+            }
+            if(amber<14 || amber>230) return false;
+            // Look for both ends of the large title and its upper and lower edges.
+            for(int side=0;side<2;side++) {
+                int left=side==0?70:267;
+                int ink=0, outside=0;
+                for(int y=80;y<=134;y+=6) for(int x=left;x<left+66;x+=2) {
+                    int c=frame[y*410+x],r=c>>16&255,g=c>>8&255,b=c&255;
+                    int low=Math.min(r,Math.min(g,b));
+                    if(low<65 || Math.max(r,Math.max(g,b))-low>24) continue;
+                    if(y<87 || y>126) outside++;
+                    else ink++;
+                }
+                if(ink<42 || ink>174 || outside>44) return false;
+            }
+            return true;
+        }
+
         static int orangePixels(int[] frame,int left,int top,int width,int height) {
             int count=0;
             for(int y=top;y<top+height;y++) for(int x=left;x<left+width;x++) {
@@ -90,6 +118,7 @@ public final class RunActivity extends SDLActivity {
                 if(rim>=9) return DRIVE;
             }
             for(int y=0;y<28;y++) System.arraycopy(frame,(168+y)*410+177,patch,y*56,56);
+            if(retryMenu(frame)) return MENU;
             // Orange flashes in the escape can look like a menu heading.
             // Only override a menu hit for a small, isolated action icon.
             int action=detect(patch);
