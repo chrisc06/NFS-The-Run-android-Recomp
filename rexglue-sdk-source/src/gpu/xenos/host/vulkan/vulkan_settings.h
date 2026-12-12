@@ -41,6 +41,8 @@ class VulkanSettings : public SettingOwner {
   REX_SETTING(bool, submit_on_primary_buffer_end, true,
               "Submit command buffer when PM4 primary buffer ends");
 #if defined(__ANDROID__)
+  REX_SETTING(bool, sync_terrain_masks, false,
+              "Return current vegetation masks to The Run before CPU placement", kRequiresRestart);
   REX_SETTING(bool, queue_transfer_exports, false,
               "Read back the Android vertex copy fallback on the completion worker", kRequiresRestart);
   REX_SETTING(bool, direct_depth_clears, false,

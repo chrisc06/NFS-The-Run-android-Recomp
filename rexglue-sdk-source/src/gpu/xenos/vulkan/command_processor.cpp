@@ -45,6 +45,7 @@
 #include <rex/xenos/register.h>
 #include "gpu/xenos/vulkan/command_processor.h"
 #include "gpu/xenos/vulkan/export_delta.h"
+#include "gpu/xenos/vulkan/terrain_mask.h"
 #include "gpu/xenos/physical_memory.h"
 #include "gpu/xenos/host/present_policy.h"
 #include "gpu/xenos/vulkan/pipeline_cache.h"
@@ -4845,6 +4846,19 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
   };
 
   bool is_scaled = texture_cache_->IsDrawResolutionScaled();
+#if defined(__ANDROID__)
+  // Grass jobs consume this tile on the CPU. The next resolve at the same
+  // address may already refer to a different patch of ground.
+  if (!is_scaled && readback_mode == ReadbackResolveMode::kFast &&
+      written_length == 16384 && GetVulkanSettings().sync_terrain_masks.Get() &&
+      IsTerrainMaskResolve(written_length,
+                           register_file_->Get<xenos::reg::RB_COPY_DEST_PITCH>().value,
+                           register_file_->Get<xenos::reg::RB_COPY_DEST_INFO>().value,
+                           register_file_->Get<xenos::reg::RB_COPY_CONTROL>().value,
+                           register_file_->Get<xenos::reg::RB_SURFACE_INFO>().value)) {
+    readback_mode = ReadbackResolveMode::kFull;
+  }
+#endif
   u64 resolve_key = BuildReadbackResolveKey(written_address, written_length);
   ReadbackBuffer& readback = readback_buffers_[resolve_key];
   // Streaming reuses addresses between scenes. Don't publish an old image

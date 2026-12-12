@@ -92,6 +92,12 @@ The phone checks the records and merges compatible additions in memory. Keep the
 
 For a comparison, start the app from a stopped state. `--ez levelPreload false` restores the usual startup batch. The Android trace includes `VK SEED` counts and `VK LEVEL` lines for the learned index, queued work, successful builds and failures. The standalone [worker tests](../tests/level_warmup_test.cpp) can run without the game.
 
+### Checking grass placement on Android
+
+The Find X10 waits for the current 64 by 64 terrain maps before the game places grass. The renderer used to return the previous contents of a reused buffer. That could put grass across both lanes. The fix keeps roadside vegetation enabled.
+
+To compare, launch from a cold start with `--ez syncTerrainMasks false`. Leave `hideScatteredMeshes` off in both runs. Check the centerline and shoulder at the start of Altamont Pass Rd. The other small Vulkan copies still use the usual deferred path. The extra waits can cost time while new terrain loads.
+
 ### Comparing depth clears on Android
 
 The Find X10 profile renders a 1024 × 560 world view inside a 1024 × 576 frame. Each of the two 512-pixel halves spans 16 columns of the lighting grid. The profile also uses linear outdoor lighting and direct Vulkan clears for the game's depth rectangles. These defaults require both model `CPH2911` and device `OP6659L1`. The shortcut only handles whole tiles with a known shader and draw state. When a stencil-only clear would lose depth data, the renderer uses the original draw.
