@@ -485,6 +485,31 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
                                             RenderTarget*& color_render_target_out,
                                             std::vector<Transfer>& color_transfers_out);
 
+  RenderTarget* GetOrCreateRenderTarget(RenderTargetKey key);
+
+#if defined(__ANDROID__)
+  // Check all rows before committing any changes. A stencil-only clear must
+  // not discard a depth plane owned by a different image.
+  bool ClaimDepthClearTiles(RenderTargetKey key, u32 start, u32 width, u32 rows,
+                            bool stencil_only) {
+    const u32 pitch = key.GetPitchTiles();
+    if (width == pitch) {
+      width *= rows;
+      rows = 1;
+    }
+    if (stencil_only) {
+      for (u32 i = 0; i < rows; ++i) {
+        if (WouldOwnershipChangeRequireTransfers(key, start + i * pitch, width)) return false;
+      }
+    }
+    for (u32 i = 0; i < rows; ++i) {
+      ChangeOwnership(key, start + i * pitch, width, nullptr);
+    }
+    ResetAccumulatedRenderTargets();
+    return true;
+  }
+#endif
+
   virtual void RequestPixelShaderInterlockBarrier() {}
 
   /** Clears the ownership ranges after a barrier committed interlocked writes to all EDRAM. */
@@ -553,8 +578,6 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
     }
     return xenos::GetStorageColorFormat(format);
   }
-
-  RenderTarget* GetOrCreateRenderTarget(RenderTargetKey key);
 
   /**
    * Reports whether changing ownership of the range would require transferring data.

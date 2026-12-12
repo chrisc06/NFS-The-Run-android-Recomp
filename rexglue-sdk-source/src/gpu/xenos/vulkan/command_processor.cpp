@@ -3911,6 +3911,43 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
       (pixel_shader != nullptr ? pixel_shader->GetUsedTextureMaskAfterTranslation() : 0);
   texture_cache_->RequestTextures(used_texture_mask);
 
+#if defined(__ANDROID__)
+  // This shader passes vf0.xyz straight to oPos with w=1. Restrict the
+  // shortcut to the game's screen-space, non-indexed, uncullable clear.
+  if (is_rasterization_done && edram_mode == xenos::EDRAMMode::kDepthOnly &&
+      prim_type == xenos::PrimitiveType::kRectangleList && index_count == 3 &&
+      !index_buffer_info && !memexport_writes_possible && !active_occlusion_query_.valid &&
+      vertex_shader->GetUcodeDataHash() == 0x1E6883FCCDE1F688ull &&
+      GetVulkanSettings().direct_depth_clears.Get() &&
+      regs.Get<xenos::reg::RB_SURFACE_INFO>().msaa_samples == xenos::MSAASamples::k4X &&
+      regs.Get<xenos::reg::RB_STENCILREFMASK>().stencilwritemask == 0xff &&
+      regs.Get<xenos::reg::PA_CL_VTE_CNTL>().value == 0x300 &&
+      regs.Get<xenos::reg::PA_CL_CLIP_CNTL>().value == 0x10000 &&
+      regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>().value == 0x10000 &&
+      regs.Get<xenos::reg::PA_SU_VTX_CNTL>().value == 5 &&
+      !regs.Get<xenos::reg::PA_SC_WINDOW_OFFSET>().value &&
+      !regs.Get<u32>(xenos::Register::VGT_INDX_OFFSET) &&
+      !regs.Get<u32>(xenos::Register::VGT_MIN_VTX_INDX) &&
+      regs.Get<u32>(xenos::Register::VGT_MAX_VTX_INDX) == 0xffff) {
+    const auto fetch = regs.GetVertexFetch(0);
+    if (fetch.type == xenos::FetchConstantType::kVertex && fetch.size == 21 &&
+        fetch.endian == xenos::Endian::k8in32) {
+      const auto* vertices = GetPhysicalForRead<f32>(physical_memory_, fetch.address * 4, 21 * 4);
+      if (vertices) {
+        float xyz[9];
+        for (u32 j = 0; j < 9; ++j) {
+          xyz[j] = xenos::GPUSwap(vertices[(j / 3) * 7 + j % 3], fetch.endian);
+        }
+        // Preserve the original clipping behavior if negative Z cannot be clamped.
+        if ((xyz[2] >= 0.0f || device_properties.depthClamp) &&
+            render_target_cache_->TryDirectDepthClear(xyz, normalized_depth_control.value)) {
+          return true;
+        }
+      }
+    }
+  }
+#endif
+
   const VulkanPipelineCache::IPipelineLayoutProvider* pipeline_layout_provider;
   if (!render_target_cache_->Update(is_rasterization_done, normalized_depth_control,
                                     normalized_color_mask, *vertex_shader)) {

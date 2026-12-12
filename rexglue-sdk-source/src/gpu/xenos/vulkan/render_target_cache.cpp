@@ -34,6 +34,9 @@
 #include "gpu/xenos/vulkan/command_processor.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
 #include "gpu/xenos/vulkan/render_target_cache.h"
+#if defined(__ANDROID__)
+#include "gpu/xenos/vulkan/depth_tile_clear.h"
+#endif
 #include <rex/xenos/fetch.h>
 #include <rex/xenos/format.h>
 #include <rex/xenos/state.h>
@@ -1274,6 +1277,81 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
 
   return copied && cleared;
 }
+
+#if defined(__ANDROID__)
+bool VulkanRenderTargetCache::TryDirectDepthClear(const float (&xyz)[9], u32 depth_control) {
+  const auto& settings = command_processor_.GetVulkanSettings();
+  if (GetPath() != Path::kHostRenderTargets || settings.dynamic_rendering.Get() ||
+      GetDrawResolutionScaleX() != 1 || GetDrawResolutionScaleY() != 1) return false;
+  const auto& regs = GetRegisterFile();
+  const auto surface = regs.Get<xenos::reg::RB_SURFACE_INFO>();
+  const auto depth = regs.Get<xenos::reg::RB_DEPTH_INFO>();
+  draw_state::Scissor clip;
+  draw_state::GetScissor(regs, clip);
+  DepthTileClear clear;
+  if (clip.offset[0] || clip.offset[1] ||
+      !DepthTileClear::Decode(xyz, surface.surface_pitch, clip.extent[0], clip.extent[1],
+                              depth_control,
+                              depth.depth_format == xenos::DepthRenderTargetFormat::kD24FS8,
+                              clear)) {
+    return false;
+  }
+  RenderTargetKey key;
+  key.base_tiles = depth.depth_base;
+  key.pitch_tiles_at_32bpp = clear.pitch;
+  key.msaa_samples = xenos::MSAASamples::k1X;
+  key.is_depth = 1;
+  key.resource_format = static_cast<u32>(depth.depth_format);
+  if (clear.pitch * 80 > GetMaxRenderTargetWidth() ||
+      (clear.top + clear.height) * 16 > GetRenderTargetHeight(clear.pitch, key.msaa_samples)) {
+    return false;
+  }
+  auto* rt = static_cast<VulkanRenderTarget*>(GetOrCreateRenderTarget(key));
+  if (!rt) return false;
+  RenderPassKey pass_key;
+  pass_key.msaa_samples = key.msaa_samples;
+  pass_key.depth_and_color_used = 1;
+  pass_key.depth_format = depth.depth_format;
+  pass_key.clear_on_load = !clear.stencil_only;
+  pass_key.clear_stencil_on_load = clear.stencil_only;
+  const VkRenderPass pass = GetHostRenderTargetsRenderPass(pass_key);
+  if (!pass) return false;
+  const RenderTarget* attachments[1 + xenos::kMaxColorRenderTargets] = {rt};
+  const auto* fb = GetHostRenderTargetsFramebuffer(pass_key, clear.pitch, attachments);
+  if (!fb || (clear.left + clear.width) * 80 > fb->host_extent.width ||
+      (clear.top + clear.height) * 16 > fb->host_extent.height) return false;
+  if (!ClaimDepthClearTiles(key, clear.top * clear.pitch + clear.left,
+                            clear.width, clear.height, clear.stencil_only)) return false;
+
+  VkPipelineStageFlags stage;
+  VkAccessFlags access;
+  VkImageLayout layout;
+  rt->GetDrawUsage(&stage, &access, &layout);
+  command_processor_.PushImageMemoryBarrier(
+      rt->GetImage(), gpu::vulkan::objects::BuildSubresourceRange(
+                         VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT),
+      rt->GetCurrentStageMask(), stage, rt->GetCurrentAccessMask(), access,
+      rt->GetCurrentLayout(), layout);
+  rt->SetUsage(stage, access, layout);
+  const VkRect2D rect{{i32(clear.left * 80), i32(clear.top * 16)},
+                      {clear.width * 80, clear.height * 16}};
+  VkClearValue value{};
+  value.depthStencil.depth = clear.depth;
+  value.depthStencil.stencil = regs.Get<xenos::reg::RB_STENCILREFMASK>().stencilref;
+  command_processor_.SubmitBarriersAndEnterRenderTargetCacheRenderPass(
+      pass, fb, rt->GetViewDepthStencil(), true, &rect, &value);
+  command_processor_.EndRenderPass();
+  if (settings.profile_render_passes.Get()) {
+    static thread_local unsigned total = 0, stencil = 0;
+    stencil += clear.stencil_only;
+    if (++total == 1024) {
+      std::fprintf(stderr, "VK DIRECT_CLEAR total=%u stencil_only=%u\n", total, stencil);
+      total = stencil = 0;
+    }
+  }
+  return true;
+}
+#endif
 
 bool VulkanRenderTargetCache::Update(bool is_rasterization_done,
                                      xenos::reg::RB_DEPTHCONTROL normalized_depth_control,

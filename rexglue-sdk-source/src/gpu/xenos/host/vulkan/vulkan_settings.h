@@ -41,6 +41,8 @@ class VulkanSettings : public SettingOwner {
   REX_SETTING(bool, submit_on_primary_buffer_end, true,
               "Submit command buffer when PM4 primary buffer ends");
 #if defined(__ANDROID__)
+  REX_SETTING(bool, direct_depth_clears, false,
+              "Use single-sample tile clears for The Run depth rectangles", kRequiresRestart);
   REX_SETTING(bool, specialize_alpha_to_mask, false,
               "Omit unused alpha-to-coverage outputs in Android pixel shaders", kRequiresRestart);
   REX_SETTING(bool, queue_pixel_exports, false,

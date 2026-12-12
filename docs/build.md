@@ -92,7 +92,22 @@ The phone checks the records and merges compatible additions in memory. Keep the
 
 For a comparison, start the app from a stopped state. `--ez levelPreload false` restores the usual startup batch. The Android trace includes `VK SEED` counts and `VK LEVEL` lines for the learned index, queued work, successful builds and failures. The standalone [worker tests](../tests/level_warmup_test.cpp) can run without the game.
 
-Two separate renderer experiments are off by default. `--ez smallShadows true` caps the three 1024-pixel world shadow maps at 512 pixels. `--ez smallWorld true` tries a smaller internal world buffer for a single full-size view. `--ez engineTrace true` logs the view rectangle and tile count without changing either setting.
+### Comparing depth clears on Android
+
+The Find X10 profile uses a 960 × 528 world view, linear outdoor lighting and direct Vulkan clears for the game's depth rectangles. These defaults require both model `CPH2911` and device `OP6659L1`. The shortcut only handles whole tiles with a known shader and draw state. When a stencil-only clear would lose depth data, the renderer uses the original draw.
+
+To compare the two paths, start with the game closed. Run the same route twice, changing `directClears` to `true` for the second run. Save the first trace before launching again.
+
+```powershell
+& $adb -s $serial shell am start -n local.nfs.run/.RunActivity --ez directClears false --ez profilePasses true
+# After the run, while the game is still open
+& $adb -s $serial pull /sdcard/Android/data/local.nfs.run/files/logs/trace.txt baseline.log
+python tools/vulkan_passes.py --min-draws 1600 baseline.log
+```
+
+Compare similar camera angles, speeds and device temperatures. The draw filter selects busy batches and cannot identify a race by itself. `VK DIRECT_CLEAR` counts groups of 1,024 clears. For frame rate, divide the sum of `VK FRAME` swaps by the elapsed seconds for the same stretch of road. The pass profiler excludes work outside render passes.
+
+`--ez smallShadows true` caps the three 1024-pixel world shadow maps at 512 pixels. `--ez smallWorld false` disables the smaller world view. `--ez engineTrace true` logs the view rectangle and tile count without changing either setting.
 
 ### Find X10 results
 

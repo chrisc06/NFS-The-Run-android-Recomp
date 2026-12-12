@@ -110,6 +110,10 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
                VulkanTextureCache& texture_cache, u32& written_address_out,
                u32& written_length_out);
 
+#if defined(__ANDROID__)
+  bool TryDirectDepthClear(const float (&xyz)[9], u32 depth_control);
+#endif
+
   bool Update(bool is_rasterization_done, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
               u32 normalized_color_mask, const Shader& vertex_shader) override;
   RenderPassKey GetLastUpdateRenderPassKey() const { return last_update_render_pass_key_; }
