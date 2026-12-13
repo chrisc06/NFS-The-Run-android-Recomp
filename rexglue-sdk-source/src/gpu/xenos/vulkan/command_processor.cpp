@@ -47,6 +47,7 @@
 #include <rex/xenos/register.h>
 #include "gpu/xenos/vulkan/command_processor.h"
 #include "gpu/xenos/vulkan/export_delta.h"
+#include "gpu/xenos/vulkan/float_constants.h"
 #include "gpu/xenos/vulkan/terrain_atlas.h"
 #include "gpu/xenos/vulkan/terrain_mask.h"
 #include "gpu/xenos/physical_memory.h"
@@ -7114,18 +7115,8 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
         return false;
       }
       buffer_info.range = static_cast<VkDeviceSize>(float_constants_size);
-      for (u32 i = 0; i < 4; ++i) {
-        u64 float_constant_map_entry = current_float_constant_map_vertex_[i];
-        u32 float_constant_index;
-        while (rex::bit_scan_forward(float_constant_map_entry, &float_constant_index)) {
-          float_constant_map_entry &= ~(1ull << float_constant_index);
-          std::memcpy(mapping,
-                      &regs[std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X) + (i << 8) +
-                            (float_constant_index << 2)],
-                      sizeof(f32) * 4);
-          mapping += sizeof(f32) * 4;
-        }
-      }
+      PackFloatConstants(mapping, &regs[xenos::Register::SHADER_CONSTANT_000_X],
+                         current_float_constant_map_vertex_, float_constant_count_vertex);
       current_constant_buffers_up_to_date_ |= UINT32_C(1)
                                               << SPIRVShaderTranslator::kConstantBufferFloatVertex;
     }
@@ -7142,18 +7133,8 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
         return false;
       }
       buffer_info.range = static_cast<VkDeviceSize>(float_constants_size);
-      for (u32 i = 0; i < 4; ++i) {
-        u64 float_constant_map_entry = current_float_constant_map_pixel_[i];
-        u32 float_constant_index;
-        while (rex::bit_scan_forward(float_constant_map_entry, &float_constant_index)) {
-          float_constant_map_entry &= ~(1ull << float_constant_index);
-          std::memcpy(mapping,
-                      &regs[std::to_underlying(xenos::Register::SHADER_CONSTANT_256_X) + (i << 8) +
-                            (float_constant_index << 2)],
-                      sizeof(f32) * 4);
-          mapping += sizeof(f32) * 4;
-        }
-      }
+      PackFloatConstants(mapping, &regs[xenos::Register::SHADER_CONSTANT_256_X],
+                         current_float_constant_map_pixel_, float_constant_count_pixel);
       current_constant_buffers_up_to_date_ |= UINT32_C(1)
                                               << SPIRVShaderTranslator::kConstantBufferFloatPixel;
     }
