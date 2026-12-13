@@ -39,6 +39,62 @@ def export_stages(text):
     return totals
 
 
+def cpu_usage(text):
+    """Sum process and render command CPU time for comparable draw counts."""
+    totals = {}
+    for line in text.splitlines(keepends=True):
+        if not line.startswith("VK CPU ") or not line.endswith("\n"):
+            continue
+        fields = dict(re.findall(r"(\w+)=(\d+)", line))
+        names = ("ms", "swaps", "draws", "process_ms", "command_ms")
+        if not all(name in fields for name in names):
+            continue
+        elapsed, swaps, draws, process, command = (int(fields[name]) for name in names)
+        if not elapsed or not swaps or draws < 500 * swaps:
+            continue
+        band = draws // swaps // 250 * 250
+        group = totals.setdefault(band, [0] * 5)
+        for i, count in enumerate((elapsed, swaps, process, command, draws)):
+            group[i] += count
+    return totals
+
+
+def match_cpu(left, right):
+    """Match frame weights in each common 250-draw band across two drive logs."""
+    groups = [cpu_usage(text) for text in (left, right)]
+    shared = groups[0].keys() & groups[1].keys()
+    weights = {band: min(group[band][1] for group in groups) for band in sorted(shared)}
+    count = sum(weights.values())
+    if not count:
+        return []
+    results = []
+    for group in groups:
+        elapsed = process = command = draws = 0.0
+        for band, weight in weights.items():
+            ms, frames, proc, cmd, calls = group[band]
+            scale = weight / frames
+            elapsed += ms * scale
+            process += proc * scale
+            command += cmd * scale
+            draws += calls * scale
+        total = sum(row[1] for row in group.values())
+        results.append((count, total, draws / count, 1000 * count / elapsed,
+                        process / count, command / count, 1000 * command / draws))
+    return results
+
+
+def compare_cpu(paths):
+    results = match_cpu(*(Path(path).read_text(errors="replace") for path in paths))
+    if not results:
+        print("No matching CPU samples. Capture both drives with profileCpu enabled.")
+        return
+    print("Matched by draw count only. Use recordings of the same route.")
+    print("path  matched/eligible  draws/frame  fps  process_ms/frame  command_ms/frame  command_ms/1k_draws")
+    for path, (n, total, draws, fps, process, command, per_k) in zip(paths, results):
+        print(path, f"{n}/{total}", f"{draws:.1f}", f"{fps:.2f}", f"{process:.2f}",
+              f"{command:.3f}", f"{per_k:.3f}")
+
+
 def descriptor_usage(text):
     """Count complete descriptor reports from either PC or Android by draw load."""
     totals = {}
@@ -99,6 +155,13 @@ def report(path):
         print(f"{band}-{band + 249}", n, *(f"{ms:.3f}" for ms in times),
               f"{group['submits'] / n:.2f}", f"{group['waits'] / n:.2f}")
 
+    cpu = cpu_usage(text)
+    if cpu:
+        print("CPU by draws/frame  frames  fps  process_ms/frame  command_ms/frame  process_cores")
+    for band, (ms, n, process, command, _) in sorted(cpu.items()):
+        print(f"{band}-{band + 249}", n, f"{1000 * n / ms:.2f}", f"{process / n:.2f}",
+              f"{command / n:.2f}", f"{process / ms:.2f}")
+
     usage = descriptor_usage(text)
     if usage:
         print("Descriptor sets by draws/frame  type  frames  fps  requests/frame  reuse_pct  writes/frame")
@@ -147,12 +210,20 @@ def report_pacing(path):
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description="Compare Vulkan or display timing samples.")
-    parser.add_argument("--pacing", action="store_true",
-                        help="Read SurfaceFlinger --latency dumps for a single layer per file")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--compare-cpu", action="store_true",
+                      help="Compare two driving logs with profileCpu enabled at similar draw counts")
+    mode.add_argument("--pacing", action="store_true",
+                      help="Read SurfaceFlinger --latency dumps for a single layer per file")
     parser.add_argument("paths", nargs="+")
     args = parser.parse_args()
-    for path in args.paths:
-        if args.pacing:
-            report_pacing(path)
-        else:
-            report(path)
+    if args.compare_cpu:
+        if len(args.paths) != 2:
+            parser.error("--compare-cpu requires two logs")
+        compare_cpu(args.paths)
+    else:
+        for path in args.paths:
+            if args.pacing:
+                report_pacing(path)
+            else:
+                report(path)

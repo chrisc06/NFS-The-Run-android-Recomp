@@ -77,15 +77,84 @@ def policy_averages(previous, current):
     return averages
 
 
+def summarize(lines):
+    """Count observed status codes. Never infer temperature or fill gaps between polls."""
+    first = previous = None
+    samples = gaps = 0
+    worst_gap = 0.0
+    totals = {}
+    for number, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+            stamp = datetime.fromisoformat(row["utc"])
+            if stamp.tzinfo is None or (previous and stamp <= previous):
+                raise ValueError("expected increasing timestamps with time zones")
+            sensors = row["sensors"]
+            if not isinstance(sensors, dict):
+                raise ValueError("expected sensor records")
+            codes = {"overall": row["overall"]}
+            for name in ("SOC", "CPU", "GPU", "SKIN", "BATTERY"):
+                if name in sensors:
+                    codes[name] = sensors[name]["status"]
+            if any(type(code) is not int or not 0 <= code <= 6 for code in codes.values()):
+                raise ValueError("invalid thermal status")
+        except (ValueError, KeyError, TypeError) as error:
+            raise ValueError(f"line {number}: {error}") from error
+        first = first or stamp
+        if previous:
+            gap = (stamp - previous).total_seconds()
+            worst_gap = max(worst_gap, gap)
+            gaps += int(gap > 3)
+        previous = stamp
+        samples += 1
+        for name, code in codes.items():
+            entry = totals.setdefault(name, {"counts": [0] * 7, "first_nonzero_s": None})
+            entry["counts"][code] += 1
+            if code and entry["first_nonzero_s"] is None:
+                entry["first_nonzero_s"] = (stamp - first).total_seconds()
+    if not samples:
+        raise ValueError("no thermal observations")
+    return {"samples": samples, "span_s": (previous - first).total_seconds(),
+            "gaps_over_3s": gaps, "largest_gap_s": worst_gap, "statuses": totals}
+
+
+def print_summary(path):
+    with open(path, encoding="utf-8-sig") as source:
+        report = summarize(source)
+    print(path, "samples", report["samples"], "span_s", report["span_s"],
+          "gaps_over_3s", report["gaps_over_3s"], "largest_gap_s", report["largest_gap_s"])
+    print("source  observed  missing  none  light  moderate  severe_or_higher  first_nonzero_s")
+    for name, entry in report["statuses"].items():
+        counts = entry["counts"]
+        observed = sum(counts)
+        first = entry["first_nonzero_s"]
+        print(name, observed, report["samples"] - observed, *counts[:3], sum(counts[3:]),
+              "n/a" if first is None else first)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--serial", required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--serial")
+    mode.add_argument("--summary", nargs="+", metavar="JSONL",
+                      help="Summarize saved one-second thermal logs without a connected device")
     parser.add_argument("--watch", action="store_true", help="Sample the current game process every second")
     parser.add_argument("--background-on-severe", action="store_true",
                         help="Return home if the foreground game reaches a severe thermal report")
     parser.add_argument("--cpu-frequencies", action="store_true",
                         help="Include system-wide average kHz by CPU policy over each interval")
     args = parser.parse_args()
+    if args.summary:
+        if args.watch or args.cpu_frequencies or args.background_on_severe:
+            parser.error("--summary cannot be combined with live capture options")
+        for path in args.summary:
+            try:
+                print_summary(path)
+            except (OSError, ValueError) as error:
+                parser.error(f"{path}: {error}")
+        return
     if args.background_on_severe and not args.watch:
         parser.error("--background-on-severe requires --watch")
 

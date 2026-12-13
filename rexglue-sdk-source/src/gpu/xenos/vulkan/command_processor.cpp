@@ -36,6 +36,7 @@
 #include <glslang/build_info.h>
 #include <rex/assert.h>
 #include <rex/platform/perf.h>
+#include <rex/platform/thread.h>
 #include <rex/bit.h>
 #include <rex/logging/log_category.h>
 #include <rex/math.h>
@@ -61,6 +62,12 @@
 #include <rex/memory/endian.h>
 #include "gpu/xenos/host/vulkan/vulkan_presenter.h"
 #include "gpu/xenos/host/vulkan/vulkan_objects.h"
+
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <time.h>
+#endif
 
 static_assert(GLSLANG_VERSION_MAJOR == 11);
 
@@ -106,6 +113,50 @@ struct ExportStageTimer {
   }
 };
 
+// Sample cumulative kernel + user CPU time once per existing frame report.
+// The command thread is part of the process total. Neither clock measures GPU time.
+long long ProcessCpuMillis() {
+#if defined(_WIN32)
+  FILETIME created{}, exited{}, kernel{}, user{};
+  if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) return -1;
+  auto ticks = [](FILETIME t) { return (u64(t.dwHighDateTime) << 32) | t.dwLowDateTime; };
+  return static_cast<long long>((ticks(kernel) + ticks(user)) / 10000);
+#elif defined(CLOCK_PROCESS_CPUTIME_ID)
+  timespec now{};
+  if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &now)) return -1;
+  return static_cast<long long>(now.tv_sec) * 1000 + now.tv_nsec / 1000000;
+#else
+  return -1;
+#endif
+}
+
+void ReportCpuUsage(long long elapsed_ms) {
+  static const bool enabled = [] {
+#if defined(_WIN32)
+    char flag[2] = {};
+    size_t length = 0;
+    return getenv_s(&length, flag, sizeof(flag), "NFS_PROFILE_CPU") == 0 &&
+           length == 2 && flag[0] == '1';
+#else
+    const auto* flag = std::getenv("NFS_PROFILE_CPU");
+    return flag && flag[0] == '1' && !flag[1];
+#endif
+  }();
+  if (!enabled) return;
+  static thread_local long long previous_process = -1, previous_command = -1;
+  const auto process = ProcessCpuMillis();
+  const long long command = rex::platform::GetCurrentThreadCPUTime().count();
+  if (previous_process >= 0 && process >= previous_process && command >= previous_command &&
+      previous_command >= 0 && stats.swaps) {
+    std::fprintf(stderr,
+                 "VK CPU ms=%lld swaps=%u draws=%u process_ms=%lld command_ms=%lld\n",
+                 elapsed_ms, stats.swaps, stats.draws,
+                 process - previous_process, command - previous_command);
+  }
+  previous_process = process;
+  previous_command = command;
+}
+
 void ReportFrameStats() {
   const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
       FrameClock::now() - stats.start).count();
@@ -117,6 +168,7 @@ void ReportFrameStats() {
   std::fprintf(stderr, "VK TIMING batches=%u gpu_us=%lld marker_wait_us=%lld\n",
                stats.measured_batches, stats.gpu_us, stats.marker_wait_us);
 #endif
+  ReportCpuUsage(static_cast<long long>(elapsed));
   if (stats.exports || stats.staging_allocations) {
     std::fprintf(stderr, "VK EXPORT wait_us=%lld bytes=%lld allocations=%u snapshots=%u\n",
                  stats.export_wait_us, stats.export_bytes, stats.staging_allocations,

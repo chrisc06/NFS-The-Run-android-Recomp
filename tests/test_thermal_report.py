@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import runpy
 import unittest
@@ -54,3 +55,32 @@ class CpuFrequencies(unittest.TestCase):
                 current = parse_states("@policy0\n" + data)
                 self.assertEqual(tool["policy_averages"](before, current), {"policy0": None})
         self.assertEqual(tool["policy_averages"]({}, before), {"policy0": None})
+
+
+class ThermalSummary(unittest.TestCase):
+    def row(self, second, overall=0, soc=None):
+        sensors = {} if soc is None else {"SOC": {"reported": "95.289", "status": soc}}
+        return json.dumps({"utc": f"2026-01-01T04:05:{second:02d}+00:00",
+                           "overall": overall, "sensors": sensors})
+
+    def test_sensor_and_framework_are_counted_separately(self):
+        rows = [self.row(0, 0, 0), self.row(1, 0, 3), self.row(8, 2), self.row(9, 0, 4)]
+        result = tool["summarize"](rows)
+        self.assertEqual(result["samples"], 4)
+        self.assertEqual(result["span_s"], 9)
+        self.assertEqual(result["largest_gap_s"], 7)
+        self.assertEqual(result["gaps_over_3s"], 1)
+        self.assertEqual(result["statuses"]["SOC"]["counts"], [1, 0, 0, 1, 1, 0, 0])
+        self.assertEqual(result["statuses"]["SOC"]["first_nonzero_s"], 1)
+        self.assertEqual(result["statuses"]["overall"]["first_nonzero_s"], 8)
+
+    def test_never_infer_severity_from_vendor_values(self):
+        result = tool["summarize"]([self.row(0, 0, 0)])
+        self.assertIsNone(result["statuses"]["SOC"]["first_nonzero_s"])
+        self.assertNotIn("GPU", result["statuses"])
+
+    def test_invalid_or_combined_recordings(self):
+        for rows in ([], ["{"], [self.row(0, 7)], [self.row(1), self.row(0)],
+                     [self.row(1), self.row(1)], [self.row(1, 0, True)]):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                tool["summarize"](rows)

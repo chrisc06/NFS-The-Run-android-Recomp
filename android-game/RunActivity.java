@@ -156,6 +156,20 @@ public final class RunActivity extends SDLActivity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         if(mLayout==null) return;
+        // A per-window hint for long sessions. The OS decides how to honor it.
+        if(getIntent().getBooleanExtra("sustained", false)) {
+            try {
+                android.os.PowerManager power=getSystemService(android.os.PowerManager.class);
+                if(power!=null && power.isSustainedPerformanceModeSupported()) {
+                    getWindow().setSustainedPerformanceMode(true);
+                    android.util.Log.i("RunPower","Sustained performance requested");
+                } else {
+                    android.util.Log.i("RunPower","Sustained performance unavailable");
+                }
+            } catch(RuntimeException e) {
+                android.util.Log.w("RunPower","Sustained performance request failed", e);
+            }
+        }
         pad=new Pad();
         mLayout.addView(pad,new ViewGroup.LayoutParams(-1,-1));
         pad.reset();
@@ -174,6 +188,8 @@ public final class RunActivity extends SDLActivity {
             for(String key:new String[]{"HOME","XDG_DATA_HOME","XDG_CONFIG_HOME"})
                 android.system.Os.setenv(key,home,true);
             android.system.Os.setenv("XDG_CACHE_HOME",getCacheDir().getAbsolutePath(),true);
+            android.system.Os.setenv("NFS_PROFILE_CPU",
+                    getIntent().getBooleanExtra("profileCpu", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_LEVEL_PRELOAD",
                     getIntent().getBooleanExtra("levelPreload", true) ? "1" : "0", true);
             android.system.Os.setenv("NFS_VECTOR_COMPARE",

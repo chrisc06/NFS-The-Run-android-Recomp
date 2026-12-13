@@ -62,6 +62,32 @@ class FrameReports(unittest.TestCase):
                          {(3000, "CONSTANTS"): [30, 1000, 32, 31, 1],
                           (3000, "TEXTURES"): [30, 1000, 20, 10, 10]})
 
+    def test_cpu_uses_total_frames_and_includes_command_thread(self):
+        slow = "VK CPU ms=1000 swaps=10 draws=31000 process_ms=3000 command_ms=200\n"
+        fast = "VK CPU ms=1000 swaps=30 draws=92000 process_ms=2000 command_ms=300\n"
+        text = slow + fast + slow.replace("swaps=10", "swaps=0") + fast.replace("ms=1000", "ms=0")
+        self.assertEqual(self.row(text), ["3000-3249", "40", "20.00", "125.00", "12.50", "2.50"])
+
+    def test_cpu_excludes_incomplete_reports_and_light_frames(self):
+        row = "VK CPU ms=1000 swaps=30 draws=90000 process_ms=400 command_ms=90\n"
+        text = row.replace("90000", "700") + row.replace("process_ms", "other") + row[:-2]
+        self.assertEqual(tool["cpu_usage"](text), {})
+
+    def test_cpu_match_weights_shared_frames_and_discards_unmatched_bands(self):
+        low = "VK CPU ms=1000 swaps=20 draws=20000 process_ms=500 command_ms=200\n"
+        high = "VK CPU ms=1000 swaps=10 draws=20000 process_ms=1000 command_ms=400\n"
+        extra = low.replace("draws=20000", "draws=60000")
+        a, b = tool["match_cpu"](2 * low + high + extra, low + 3 * high)
+        self.assertEqual(a[:2], (30, 70))
+        self.assertEqual(b[:2], (30, 50))
+        self.assertEqual(a[2:], b[2:])
+        self.assertEqual(a[2:], (40000 / 30, 15, 50, 20, 15))
+
+    def test_cpu_match_handles_empty_or_disjoint_logs(self):
+        line = "VK CPU ms=1000 swaps=20 draws=20000 process_ms=500 command_ms=200\n"
+        self.assertEqual(tool["match_cpu"](line, ""), [])
+        self.assertEqual(tool["match_cpu"](line, line.replace("20000", "25000")), [])
+
     def test_incomplete_or_empty_interval(self):
         self.assertEqual(tool["samples_by_draws"](interval(n=0) + interval(ms=0) + interval()[:-5]), {})
 
