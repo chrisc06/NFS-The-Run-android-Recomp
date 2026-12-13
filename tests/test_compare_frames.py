@@ -3,6 +3,7 @@ import io
 from pathlib import Path
 import runpy
 import tempfile
+from types import SimpleNamespace as Record
 import unittest
 
 tool = runpy.run_path(str(Path(__file__).resolve().parents[1] / "android-game/compare_frames.py"))
@@ -146,3 +147,49 @@ class DisplayIntervals(unittest.TestCase):
                 tool["report_pacing"](trace)
             self.assertEqual(output.getvalue().splitlines()[-1].split(),
                              ["20", "0.68", "29.27", "33.33", "33.33", "50.00", "1/20"])
+
+
+class ClockReports(unittest.TestCase):
+    @staticmethod
+    def packet(*events, offset=50, lost=False, clock=0):
+        clocks = [Record(clock_id=6, timestamp=100 + offset), Record(clock_id=3, timestamp=100)]
+        return Record(clock_snapshot=Record(clocks=clocks),
+                      ftrace_events=Record(event=events, lost_events=lost, error=[], ftrace_clock=clock))
+
+    @staticmethod
+    def cpu(t, khz):
+        return Record(WhichOneof=lambda _: "cpu_frequency_limits", timestamp=t,
+                      cpu_frequency_limits=Record(cpu_id=4, max_freq=khz))
+
+    @staticmethod
+    def gpu(t, khz, index=0):
+        return Record(WhichOneof=lambda _: "gpu_frequency", timestamp=t,
+                      gpu_frequency=Record(gpu_id=index, state=khz))
+
+    def test_weighted_gpu_clocks_exclude_unobserved_edges(self):
+        rows = [(10, 100), (15, 400), (40, 250)]
+        self.assertEqual(tool["observed_frequency"](rows, (0, 20)), (10, 250, 400))
+        self.assertEqual(tool["observed_frequency"](rows, (13, 50)), (27, 10200 / 27, 400))
+        self.assertIsNone(tool["observed_frequency"](rows, (40, 100)))
+        self.assertIsNone(tool["observed_frequency"](rows[:1], (0, 100)))
+
+    def test_align_and_sort_separate_devices_and_report_limits(self):
+        trace = Record(packet=[
+            self.packet(self.cpu(165, 800), self.cpu(170, 400), self.gpu(170, 100)),
+            self.packet(self.cpu(151, 900), self.gpu(150, 300), self.gpu(151, 200, 1))])
+        output = io.StringIO()
+        with redirect_stdout(output):
+            tool["report_clocks"](trace, "0 0 0\n0 100 90\n", (10, 20))
+        lines = output.getvalue().splitlines()
+        self.assertIn("before_window cpu=4 last_max_khz=900", lines)
+        self.assertIn("max_khz=800 previous_khz=900", lines[1])
+        self.assertIn("mean_khz=300 peak_khz=300", lines[2])
+        self.assertEqual(lines[3], "gpu=1 no bracketed clock samples in window")
+
+    def test_missing_data_is_not_evidence_of_stable_clocks(self):
+        for packets in ([], [self.packet(), self.packet(offset=5_000_000)],
+                        [self.packet(lost=True)], [self.packet(clock=2)]):
+            with self.assertRaises(ValueError):
+                tool["clock_events"](Record(packet=packets), 10)
+        with self.assertRaisesRegex(ValueError, "no valid display"):
+            tool["report_clocks"](Record(packet=[]), "0 9223372036854775807 1\n", (0, 20))

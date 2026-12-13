@@ -196,6 +196,9 @@ def report(path):
               f"{100 * reused / requests:.2f}", f"{writes / n:.2f}")
 
 
+PRESENT_ROW = re.compile(r"\s*-?\d+\s+(-?\d+)\s+(-?\d+)\s*")
+
+
 def display_samples(text, window=None):
     """Unique adjacent presents and frame-ready delays for a single layer."""
     # AOSP FrameTracker::dumpStats emits desired, actual and ready times (ns).
@@ -204,7 +207,7 @@ def display_samples(text, window=None):
     delays = {}
     previous = origin = None
     for line in text.splitlines():
-        row = re.fullmatch(r"\s*-?\d+\s+(-?\d+)\s+(-?\d+)\s*", line)
+        row = PRESENT_ROW.fullmatch(line)
         if not row:
             previous = None
             continue
@@ -227,6 +230,89 @@ def display_samples(text, window=None):
 
 def present_intervals(text):
     return display_samples(text)[0]
+
+
+def clock_events(trace, origin):
+    """Align boot-time Perfetto events with the layer's monotonic clock."""
+    offsets = []
+    limits = []
+    gpu = {}
+    for packet in trace.packet:
+        clocks = {c.clock_id: c.timestamp for c in packet.clock_snapshot.clocks}
+        if 6 in clocks and 3 in clocks:  # BUILTIN_CLOCK_BOOTTIME, MONOTONIC
+            offsets.append(clocks[6] - clocks[3])
+        bundle = packet.ftrace_events
+        if bundle.lost_events or bundle.error:
+            raise ValueError("incomplete ftrace event stream")
+        if bundle.ftrace_clock:
+            raise ValueError("expected the default Android boot-time ftrace clock")
+        for event in bundle.event:
+            kind = event.WhichOneof("event")
+            if kind == "cpu_frequency_limits":
+                limit = event.cpu_frequency_limits
+                limits.append((event.timestamp, limit.cpu_id, limit.max_freq))
+            elif kind == "gpu_frequency":
+                sample = event.gpu_frequency
+                gpu.setdefault(sample.gpu_id, []).append((event.timestamp, sample.state))
+    if not offsets or max(offsets) - min(offsets) > 2_000_000:
+        raise ValueError("missing or inconsistent boot/monotonic offset (device suspended?)")
+    base = origin + offsets[0]
+    return (sorted((t - base, cpu, khz) for t, cpu, khz in limits),
+            {i: sorted((t - base, khz) for t, khz in rows) for i, rows in gpu.items()})
+
+
+def observed_frequency(rows, window):
+    """Time-weighted clock between events only. No extrapolation across trace edges."""
+    start, end = window
+    total = weighted = peak = 0
+    for (a, khz), (b, _) in zip(rows, rows[1:]):
+        span = min(end, b) - max(start, a)
+        if span > 0:
+            total += span
+            weighted += span * khz
+            peak = max(peak, khz)
+    if total:
+        return total, weighted / total, peak
+
+
+def report_clocks(trace, text, window):
+    for line in text.splitlines():
+        row = PRESENT_ROW.fullmatch(line)
+        if row and 0 < int(row[1]) < 2**63 - 1:
+            origin = int(row[1])
+            break
+    else:
+        raise ValueError("no valid display timestamps for clock alignment")
+    limits, gpu = clock_events(trace, origin)
+    start, end = window
+    # The first event for a CPU establishes a ceiling, not a measured drop.
+    prior = {}
+    for t, cpu, khz in limits:
+        if t < start:
+            prior[cpu] = khz
+    for cpu, khz in sorted(prior.items()):
+        print(f"before_window cpu={cpu} last_max_khz={khz}")
+    for t, cpu, khz in limits:
+        if t < start:
+            continue
+        if t >= end:
+            break
+        old = prior.get(cpu)
+        if start <= t and old != khz:
+            print(f"at_s={t/1e9:.3f} cpu={cpu} max_khz={khz}",
+                  f"previous_khz={old if old is not None else 'unknown'}")
+        prior[cpu] = khz
+    for i, rows in sorted(gpu.items()):
+        freq = observed_frequency(rows, window)
+        if freq:
+            span, mean, peak = freq
+            print(f"gpu={i} sampled_s={span/1e9:.3f} mean_khz={mean:.0f} peak_khz={peak}")
+        else:
+            print(f"gpu={i} no bracketed clock samples in window")
+    if not gpu:
+        print("No GPU clock events in trace")
+    if not prior:
+        print("No CPU limit events before the end of the window")
 
 
 def report_pacing(path, window=None):
@@ -268,6 +354,9 @@ if __name__ == "__main__":
     parser.add_argument("--window", nargs=2, type=int, metavar=("START", "END"),
                         help="Measure pacing from START to END seconds after the first valid "
                              "present, excluding END. Also report 30 FPS cadence and ready delays.")
+    parser.add_argument("--clocks", metavar="TRACE",
+                        help="Perfetto trace from the same run with power/cpu_frequency_limits and "
+                             "power/gpu_frequency. Requires perfetto Python bindings and --window.")
     parser.add_argument("paths", nargs="+")
     args = parser.parse_args()
     window = None
@@ -275,6 +364,19 @@ if __name__ == "__main__":
         if not args.pacing or not 0 <= args.window[0] < args.window[1]:
             parser.error("--window needs --pacing and 0 <= START < END")
         window = tuple(sec * 1_000_000_000 for sec in args.window)
+    if args.clocks:
+        if not window or len(args.paths) != 1:
+            parser.error("--clocks needs one --pacing log and --window START END")
+        try:
+            from perfetto.protos.perfetto.trace.perfetto_trace_pb2 import Trace
+            from google.protobuf.message import DecodeError
+        except ImportError as error:
+            parser.error(f"--clocks needs the Python perfetto and protobuf packages ({error})")
+        try:
+            trace = Trace.FromString(Path(args.clocks).read_bytes())
+            report_clocks(trace, Path(args.paths[0]).read_text(errors="replace"), window)
+        except (OSError, ValueError, DecodeError) as error:
+            parser.error(f"{args.clocks}: {error}")
     if args.compare_cpu:
         if len(args.paths) != 2:
             parser.error("--compare-cpu requires two logs")
