@@ -66,6 +66,18 @@ constexpr Extent Geometry(unsigned level, unsigned capabilities) {
   return {2, 2};
 }
 
+// Dynamic state survives another dynamic graphics bind in the same command
+// buffer. A fixed graphics pipeline invalidates it, even for a short overlay.
+struct BoundRate {
+  Extent current{};
+
+  bool Change(Extent next) {
+    if (current.width == next.width && current.height == next.height) return false;
+    current = next;
+    return true;
+  }
+};
+
 inline std::atomic<unsigned> requested{2};
 
 // The command processor may submit several command buffers for one game frame.

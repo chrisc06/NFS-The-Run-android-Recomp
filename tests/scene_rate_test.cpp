@@ -45,6 +45,14 @@ int main() {
   assert(interrupted.Update(0, 244000) == 3);
   assert(interrupted.Update(0, 50) == 3);
 
+  BoundRate bound;
+  assert(bound.Change(Geometry(3, Dynamic | Eighth)));
+  assert(!bound.Change(Geometry(3, Dynamic | Half | Eighth)));
+  assert(bound.Change(Geometry(3, Dynamic)));
+  assert(!bound.Change(Geometry(2, Dynamic)));
+  bound = {};
+  assert(bound.Change(Geometry(2, Dynamic)));
+
   FrameRate frame;
   requested.store(0);
   assert(frame.Latch(123) == 0);

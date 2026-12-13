@@ -72,6 +72,9 @@ void DeferredCommandBuffer::Reset() {
 
 void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer, PassTrace* trace) {
   PassSample* sample = nullptr;
+#if defined(__ANDROID__)
+  scene_rate::BoundRate bound_rate;
+#endif
 #if REXGPU_FINE_GRAINED_DRAW_SCOPES
   REX_PROFILE_SCOPE("gpu");
 #endif  // REXGPU_FINE_GRAINED_DRAW_SCOPES
@@ -166,9 +169,13 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer, PassTrace* t
         auto& args = *reinterpret_cast<const ArgsVkBindPipeline*>(stream);
         dfn.vkCmdBindPipeline(command_buffer, args.pipeline_bind_point, args.pipeline);
 #if defined(__ANDROID__)
-        if (args.scene_rate) {
+        if (args.pipeline_bind_point != VK_PIPELINE_BIND_POINT_GRAPHICS) break;
+        if (!args.scene_rate) {
+          bound_rate = {};
+        } else {
           const unsigned level = scene_rate_.Latch(command_processor_.GetCurrentFrame());
           const auto extent = scene_rate::Geometry(level, args.scene_rate);
+          if (!bound_rate.Change(extent)) break;
           const VkExtent2D size{extent.width, extent.height};
           constexpr VkFragmentShadingRateCombinerOpKHR keep[] = {
               VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR,
