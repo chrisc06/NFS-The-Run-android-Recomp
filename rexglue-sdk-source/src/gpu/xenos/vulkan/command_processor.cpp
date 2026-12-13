@@ -74,6 +74,7 @@ struct FrameStats {
   unsigned swaps = 0, draws = 0, markers = 0, exports = 0, copies = 0;
   long long export_us = 0, copy_us = 0, marker_wait_us = 0, gpu_us = 0;
   unsigned measured_batches = 0;
+  unsigned index_draws = 0, index_binds = 0;
   unsigned grouped_uploads = 0, overlapping_uploads = 0;
   unsigned delta_queued = 0;
   unsigned transfer_count = 0, transfer_queued = 0;
@@ -98,6 +99,10 @@ void ReportFrameStats() {
     std::fprintf(stderr, "VK EXPORT wait_us=%lld bytes=%lld allocations=%u snapshots=%u\n",
                  stats.export_wait_us, stats.export_bytes, stats.staging_allocations,
                  stats.snapshot_count);
+  }
+  if (stats.index_draws) {
+    std::fprintf(stderr, "VK INDEX draws=%u binds=%u reused=%u\n", stats.index_draws,
+                 stats.index_binds, stats.index_draws - stats.index_binds);
   }
   if (stats.grouped_uploads || stats.overlapping_uploads) {
     std::fprintf(stderr, "VK GEOMETRY grouped=%u overlap=%u\n",
@@ -634,6 +639,15 @@ VulkanCommandProcessor::VulkanCommandProcessor(VulkanXenosGraphicsDriver* graphi
           kDescriptorPoolSizeTextures, static_cast<u32>(rex::CountOf(kDescriptorPoolSizeTextures)),
           kLinkedTypeDescriptorPoolSetCount) {
   driver_readback_memexport_ = &GetVulkanSettings().readback_memexport;
+#if defined(_WIN32)
+  char reuse[2] = {};
+  size_t length = 0;
+  reuse_index_bindings_ = getenv_s(&length, reuse, sizeof(reuse), "NFS_REUSE_INDEX_BINDINGS") == 0 &&
+                          length == 2 && reuse[0] == '1';
+#else
+  const char* reuse = std::getenv("NFS_REUSE_INDEX_BINDINGS");
+  reuse_index_bindings_ = reuse && reuse[0] == '1' && !reuse[1];
+#endif
 }
 
 VulkanCommandProcessor::~VulkanCommandProcessor() = default;
@@ -2082,6 +2096,7 @@ void VulkanCommandProcessor::ShutdownContext() {
   sparse_memory_binds_.clear();
 
   deferred_command_buffer_.Reset();
+  index_binding_.Reset();
   for (const auto& command_buffer_pair : command_buffers_submitted_) {
 #if defined(__ANDROID__)
     if (command_buffer_pair.second.timer) dfn.vkDestroyQueryPool(device, command_buffer_pair.second.timer, nullptr);
@@ -4411,13 +4426,24 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
         REX_UNHANDLED_CASE(primitive_processing_result.index_buffer_type);
         return draw_fail("unexpected_index_buffer_type");
     }
-    deferred_command_buffer_.CmdVkBindIndexBuffer(
-        index_buffer.first, index_buffer.second,
-        primitive_processing_result.host_index_format == xenos::IndexFormat::kInt16
-            ? VK_INDEX_TYPE_UINT16
-            : VK_INDEX_TYPE_UINT32);
-    deferred_command_buffer_.CmdVkDrawIndexed(primitive_processing_result.host_draw_vertex_count, 1,
-                                              0, 0, 0);
+    const bool index16 = primitive_processing_result.host_index_format == xenos::IndexFormat::kInt16;
+    const auto index_type = index16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
+    const u32 count = primitive_processing_result.host_draw_vertex_count;
+    u32 first_index = 0;
+    if (reuse_index_bindings_) {
+      const auto draw = index_binding_.Prepare(index_buffer.first, index_buffer.second,
+                                               index16 ? 2u : 4u, count);
+      ++stats.index_draws;
+      if (draw.bind) {
+        deferred_command_buffer_.CmdVkBindIndexBuffer(index_buffer.first, draw.offset, index_type);
+        ++stats.index_binds;
+      }
+      first_index = draw.first_index;
+    } else {
+      deferred_command_buffer_.CmdVkBindIndexBuffer(index_buffer.first, index_buffer.second,
+                                                    index_type);
+    }
+    deferred_command_buffer_.CmdVkDrawIndexed(count, 1, first_index, 0, 0);
   }
 
   // This one-point marker shader exports one dword at c0.x + c1.x.
@@ -5601,6 +5627,7 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
 
     // The deferred command buffer submits to the real one at the end, after async pipelines finish.
     deferred_command_buffer_.Reset();
+    index_binding_.Reset();
 
     dynamic_viewport_update_needed_ = true;
     dynamic_scissor_update_needed_ = true;

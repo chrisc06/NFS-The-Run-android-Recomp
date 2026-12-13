@@ -35,6 +35,7 @@
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
 #include "gpu/xenos/vulkan/geometry_pages.h"
+#include "gpu/xenos/vulkan/index_binding.h"
 #include "gpu/xenos/vulkan/vulkan_xenos_graphics_driver.h"
 #include "gpu/xenos/vulkan/pipeline_cache.h"
 #include "gpu/xenos/vulkan/primitive_processor.h"
@@ -828,6 +829,8 @@ class VulkanCommandProcessor : public CommandProcessor {
    */
   VkImageView current_transfer_dest_view_ = VK_NULL_HANDLE;
   GeometryPages geometry_pages_;
+  bool reuse_index_bindings_ = false;
+  IndexBinding<VkBuffer> index_binding_;
   bool fetching_geometry_ = false;
   bool in_render_pass_ = false;
 

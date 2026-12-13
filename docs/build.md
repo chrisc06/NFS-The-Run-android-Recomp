@@ -102,6 +102,12 @@ A second wait at `82FB05DC` checks how many workers have finished. On the Find X
 
 The Find X10 skips GPU timestamps during normal play. Frame counts still appear in `VK FRAME`. For GPU timings, cold-start with `--ez skipGpuTimers false` or enable `--ez profilePasses true`. A zero in `VK TIMING batches` means the interval has no GPU measurements. Run `python android-game/compare_frames.py trace.txt` to compare similar draw counts. It reports overall FPS from total swaps and elapsed time in each group, and shows `n/a` for missing GPU timings.
 
+### Testing Vulkan index buffer reuse
+
+Cold-start Android with `--ez reuseIndexBindings true` or set `NFS_REUSE_INDEX_BINDINGS=1` before starting the PC build. Both builds default to the original behavior. The test binds a compatible buffer at offset zero and selects the starting element on each draw. A new command buffer, a different buffer or a change of index width requires a fresh bind.
+
+Look for `VK INDEX` beside `VK FRAME` in the trace. The reused count measures skipped binding commands. Compare frame times on the same road, with the same resolution and a similar draw count. Check cars, road edges and vegetation for changes.
+
 ### Reading Android thermal reports
 
 With `ANDROID_HOME` set, run `python android-game/thermal_report.py --serial SERIAL` for one reading. Add `--watch` to sample a running session. The optional `--background-on-severe` switch sends Home if the same game is still in front and the overall or a monitored sensor status reaches 3 or higher. The helper does not change thermal limits.
