@@ -241,6 +241,7 @@ public final class RunActivity extends SDLActivity {
             "--gpu.vulkan.tile_load_clears="+getIntent().getBooleanExtra("tileClears",false),
             "--gpu.vulkan.specialize_alpha_to_mask="+getIntent().getBooleanExtra("specializeAlpha",false),
             "--gpu.vulkan.queue_transfer_exports="+getIntent().getBooleanExtra("queueTransfers",testedDevice),
+            "--gpu.vulkan.reuse_texture_sets="+getIntent().getBooleanExtra("reuseTextureSets",false),
             "--gpu.vulkan.dynamic_constants="+getIntent().getBooleanExtra("dynamicConstants",false),
             "--gpu.vulkan.profile_exports="+getIntent().getBooleanExtra("profileExports",false),
             "--gpu.vulkan.profile_render_passes="+getIntent().getBooleanExtra("profilePasses",false),

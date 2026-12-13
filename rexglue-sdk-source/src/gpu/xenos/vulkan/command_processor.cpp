@@ -76,6 +76,7 @@ struct FrameStats {
   unsigned measured_batches = 0;
   unsigned index_draws = 0, index_binds = 0;
   unsigned constant_requests = 0, constant_hits = 0;
+  unsigned texture_requests = 0, texture_hits = 0;
   unsigned terrain_maps = 0;
   bool timing_export = false;
   unsigned export_submits = 0, export_waits = 0;
@@ -133,6 +134,11 @@ void ReportFrameStats() {
     std::fprintf(stderr, "VK CONSTANTS requests=%u reused=%u writes=%u\n",
                  stats.constant_requests, stats.constant_hits,
                  stats.constant_requests - stats.constant_hits);
+  }
+  if (stats.texture_requests) {
+    std::fprintf(stderr, "VK TEXTURES requests=%u reused=%u writes=%u\n",
+                 stats.texture_requests, stats.texture_hits,
+                 stats.texture_requests - stats.texture_hits);
   }
   if (stats.terrain_maps) {
     std::fprintf(stderr, "VK TERRAIN maps=%u\n", stats.terrain_maps);
@@ -851,6 +857,9 @@ bool VulkanCommandProcessor::SetupContext() {
   if (dfn.vkCreateDescriptorSetLayout(device, &descriptor_set_layout_create_info, nullptr,
                                       &descriptor_set_layout_empty_) != VK_SUCCESS) {
     REXGPU_FAIL(false, "Failed to create an empty Vulkan descriptor set layout");
+  }
+  if (GetVulkanSettings().reuse_texture_sets.Get()) {
+    texture_sets_ = std::make_unique<std::array<TextureSets, 2>>();
   }
   // The guest layout uses five dynamic uniform buffers. Vulkan guarantees eight.
   static_assert(SPIRVShaderTranslator::kConstantBufferCount <= 8);
@@ -2133,6 +2142,7 @@ void VulkanCommandProcessor::ShutdownContext() {
   gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyDescriptorSetLayout, device,
                                              descriptor_set_layout_empty_);
 
+  texture_sets_.reset();
   dynamic_constants_.reset();
   uniform_buffer_pool_.reset();
 
@@ -6131,6 +6141,9 @@ void VulkanCommandProcessor::ClearTransientDescriptorPools() {
     dynamic_constants_->cache.Reset();
     dynamic_constants_->allocator.Reset();
   }
+  if (texture_sets_) {
+    for (auto& cache : *texture_sets_) cache.Reset();
+  }
   transient_descriptor_allocator_uniform_buffer_.Reset();
 }
 
@@ -7221,41 +7234,58 @@ bool VulkanCommandProcessor::UpdateBindings(const VulkanShader* vertex_shader,
     current_graphics_descriptor_sets_[SPIRVShaderTranslator::kDescriptorSetConstants] =
         constants_descriptor_set;
   }
-  if (write_vertex_textures) {
-    VkWriteDescriptorSet* write_textures =
-        write_descriptor_sets.data() + write_descriptor_set_count;
-    u32 texture_descriptor_set_write_count = WriteTransientTextureBindings(
-        true, texture_count_vertex, sampler_count_vertex,
-        current_guest_graphics_pipeline_layout_->GetDescriptorSetLayoutTexturesVertexRef(),
-        descriptor_write_image_info_.data() + vertex_texture_image_info_offset,
-        descriptor_write_image_info_.data() + vertex_sampler_image_info_offset, write_textures);
-    if (!texture_descriptor_set_write_count) {
-      return false;
+  TextureSets::Entry* pending_vertex = nullptr;
+  TextureSets::Entry* pending_pixel = nullptr;
+  auto write_textures = [&](bool vertex, VkDescriptorSetLayout layout, u32 texture_count,
+                            u32 sampler_count, size_t texture_offset, size_t sampler_offset,
+                            TextureSets::Entry*& pending) {
+    const auto* images = descriptor_write_image_info_.data() + texture_offset;
+    const auto* samplers = descriptor_write_image_info_.data() + sampler_offset;
+    const auto index = vertex ? SPIRVShaderTranslator::kDescriptorSetTexturesVertex
+                              : SPIRVShaderTranslator::kDescriptorSetTexturesPixel;
+    write_descriptor_set_bits |= UINT32_C(1) << index;
+    if (texture_sets_) {
+      ++stats.texture_requests;
+      auto& entry = (*texture_sets_)[vertex ? 0 : 1].Lookup(
+          GetCurrentSubmission(), layout, images, texture_count, samplers, sampler_count);
+      if (entry.set) {
+        ++stats.texture_hits;
+        current_graphics_descriptor_sets_[index] = entry.set;
+        return true;
+      }
+      pending = &entry;
     }
-    write_descriptor_set_count += texture_descriptor_set_write_count;
-    write_descriptor_set_bits |= UINT32_C(1) << SPIRVShaderTranslator::kDescriptorSetTexturesVertex;
-    current_graphics_descriptor_sets_[SPIRVShaderTranslator::kDescriptorSetTexturesVertex] =
-        write_textures[0].dstSet;
+    auto* writes = write_descriptor_sets.data() + write_descriptor_set_count;
+    const u32 count = WriteTransientTextureBindings(vertex, texture_count, sampler_count, layout,
+                                                     images, samplers, writes);
+    if (!count) return false;
+    write_descriptor_set_count += count;
+    current_graphics_descriptor_sets_[index] = writes[0].dstSet;
+    return true;
+  };
+  if (write_vertex_textures &&
+      !write_textures(true, current_guest_graphics_pipeline_layout_->GetDescriptorSetLayoutTexturesVertexRef(),
+                      texture_count_vertex, sampler_count_vertex, vertex_texture_image_info_offset,
+                      vertex_sampler_image_info_offset, pending_vertex)) {
+    return false;
   }
-  if (write_pixel_textures) {
-    VkWriteDescriptorSet* write_textures =
-        write_descriptor_sets.data() + write_descriptor_set_count;
-    u32 texture_descriptor_set_write_count = WriteTransientTextureBindings(
-        false, texture_count_pixel, sampler_count_pixel,
-        current_guest_graphics_pipeline_layout_->GetDescriptorSetLayoutTexturesPixelRef(),
-        descriptor_write_image_info_.data() + pixel_texture_image_info_offset,
-        descriptor_write_image_info_.data() + pixel_sampler_image_info_offset, write_textures);
-    if (!texture_descriptor_set_write_count) {
-      return false;
-    }
-    write_descriptor_set_count += texture_descriptor_set_write_count;
-    write_descriptor_set_bits |= UINT32_C(1) << SPIRVShaderTranslator::kDescriptorSetTexturesPixel;
-    current_graphics_descriptor_sets_[SPIRVShaderTranslator::kDescriptorSetTexturesPixel] =
-        write_textures[0].dstSet;
+  if (write_pixel_textures &&
+      !write_textures(false, current_guest_graphics_pipeline_layout_->GetDescriptorSetLayoutTexturesPixelRef(),
+                      texture_count_pixel, sampler_count_pixel, pixel_texture_image_info_offset,
+                      pixel_sampler_image_info_offset, pending_pixel)) {
+    return false;
   }
   if (write_descriptor_set_count) {
     dfn.vkUpdateDescriptorSets(device, write_descriptor_set_count, write_descriptor_sets.data(), 0,
                                nullptr);
+  }
+  if (pending_vertex) {
+    pending_vertex->set =
+        current_graphics_descriptor_sets_[SPIRVShaderTranslator::kDescriptorSetTexturesVertex];
+  }
+  if (pending_pixel) {
+    pending_pixel->set =
+        current_graphics_descriptor_sets_[SPIRVShaderTranslator::kDescriptorSetTexturesPixel];
   }
   if (pending_constants) {
     pending_constants->set = current_graphics_descriptor_sets_[SPIRVShaderTranslator::kDescriptorSetConstants];

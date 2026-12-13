@@ -44,6 +44,7 @@
 #include "gpu/xenos/vulkan/shader.h"
 #include "gpu/xenos/vulkan/shared_memory.h"
 #include "gpu/xenos/vulkan/texture_cache.h"
+#include "gpu/xenos/vulkan/texture_sets.h"
 #include <rex/xenos/state.h>
 #include <rex/hash.h>
 #include "gpu/xenos/host/vulkan/linked_type_descriptor_set_allocator.h"
@@ -671,6 +672,8 @@ class VulkanCommandProcessor : public CommandProcessor {
   std::vector<VkDescriptorSet> constants_transient_descriptors_free_;
 
   gpu::vulkan::LinkedTypeDescriptorSetAllocator transient_descriptor_allocator_textures_;
+  using TextureSets = TextureSetCache<VkDescriptorSetLayout, VkDescriptorImageInfo, VkDescriptorSet>;
+  std::unique_ptr<std::array<TextureSets, 2>> texture_sets_;
   std::deque<UsedTextureTransientDescriptorSet> texture_transient_descriptor_sets_used_;
   std::unordered_map<TextureDescriptorSetLayoutKey, std::vector<VkDescriptorSet>,
                      TextureDescriptorSetLayoutKey::Hasher>

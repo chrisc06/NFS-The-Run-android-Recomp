@@ -39,6 +39,40 @@ def export_stages(text):
     return totals
 
 
+def descriptor_usage(text):
+    """Count complete descriptor reports from either PC or Android by draw load."""
+    totals = {}
+    seen = set()
+    frame = None
+    for line in text.splitlines(keepends=True):
+        if line.startswith("VK FRAME "):
+            frame = None
+            seen.clear()
+            fields = dict(re.findall(r"(\w+)=(\d+)", line))
+            if not all(name in fields for name in ("ms", "swaps", "draws")):
+                continue
+            ms, swaps, draws = (int(fields[name]) for name in ("ms", "swaps", "draws"))
+            if swaps and ms and draws >= 500 * swaps:
+                frame = (draws // swaps // 250 * 250, swaps, ms)
+            continue
+        if not frame or not line.endswith("\n"):
+            continue
+        result = re.fullmatch(r"VK (CONSTANTS|TEXTURES) requests=(\d+) reused=(\d+) writes=(\d+)",
+                              line.rstrip())
+        if not result or result[1] in seen:
+            continue
+        kind = result[1]
+        requests, reused, writes = map(int, result.groups()[1:])
+        if not requests or reused + writes != requests:
+            continue
+        seen.add(kind)
+        band, swaps, ms = frame
+        group = totals.setdefault((band, kind), [0] * 5)
+        for i, count in enumerate((swaps, ms, requests, reused, writes)):
+            group[i] += count
+    return totals
+
+
 # Compare similar draw counts only. Counts cannot identify scenes by themselves.
 def report(path):
     text = Path(path).read_text(errors="replace")
@@ -64,6 +98,13 @@ def report(path):
                  ("total_us", "pipeline_us", "record_us", "submit_us", "fence_us")]
         print(f"{band}-{band + 249}", n, *(f"{ms:.3f}" for ms in times),
               f"{group['submits'] / n:.2f}", f"{group['waits'] / n:.2f}")
+
+    usage = descriptor_usage(text)
+    if usage:
+        print("Descriptor sets by draws/frame  type  frames  fps  requests/frame  reuse_pct  writes/frame")
+    for (band, kind), (n, ms, requests, reused, writes) in sorted(usage.items()):
+        print(f"{band}-{band + 249}", kind, n, f"{1000 * n / ms:.2f}", f"{requests / n:.2f}",
+              f"{100 * reused / requests:.2f}", f"{writes / n:.2f}")
 
 
 def present_intervals(text):

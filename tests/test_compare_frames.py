@@ -40,6 +40,28 @@ class FrameReports(unittest.TestCase):
         self.assertEqual(self.row(text), ["3000-3249", "40", "1.950", "0.150", "0.750",
                                           "0.200", "0.450", "0.75", "0.00"])
 
+    def test_descriptor_use_weighted_by_requests(self):
+        pc = "VK FRAME ms=1000 swaps=10 draws=31000\n"
+        first = "VK TEXTURES requests=20 reused=10 writes=10\n"
+        second = "VK TEXTURES requests=180 reused=170 writes=10\n"
+        text = pc + first + first + interval() + "unrelated log\n" + second
+        self.assertEqual(self.row(text), ["3000-3249", "TEXTURES", "40", "20.00", "5.00",
+                                          "90.00", "0.50"])
+
+    def test_descriptor_reports_do_not_cross_frames(self):
+        line = "VK CONSTANTS requests=32 reused=31 writes=1\n"
+        text = (line + interval() + line + "VK FRAME bad\n" + line + interval(n=0) + line
+                + "VK FRAME ms=1000 swaps=30 draws=99\n" + line + interval()
+                + line.replace("writes=1", "writes=2") + line[:-1])
+        self.assertEqual(tool["descriptor_usage"](text), {(3000, "CONSTANTS"): [30, 1000, 32, 31, 1]})
+
+    def test_both_descriptor_types_in_one_frame(self):
+        text = (interval() + "VK CONSTANTS requests=32 reused=31 writes=1\n"
+                + "VK TEXTURES requests=20 reused=10 writes=10\n")
+        self.assertEqual(tool["descriptor_usage"](text),
+                         {(3000, "CONSTANTS"): [30, 1000, 32, 31, 1],
+                          (3000, "TEXTURES"): [30, 1000, 20, 10, 10]})
+
     def test_incomplete_or_empty_interval(self):
         self.assertEqual(tool["samples_by_draws"](interval(n=0) + interval(ms=0) + interval()[:-5]), {})
 
