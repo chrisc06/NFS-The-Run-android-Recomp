@@ -176,6 +176,8 @@ public final class RunActivity extends SDLActivity {
             android.system.Os.setenv("XDG_CACHE_HOME",getCacheDir().getAbsolutePath(),true);
             android.system.Os.setenv("NFS_LEVEL_PRELOAD",
                     getIntent().getBooleanExtra("levelPreload", true) ? "1" : "0", true);
+            android.system.Os.setenv("NFS_JOB_SEARCH",
+                    testedDevice && getIntent().getBooleanExtra("jobSearch", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_PACE_COUNTER_WAIT",
                     testedDevice && getIntent().getBooleanExtra("paceCounterWait", true) ? "1" : "0", true);
             android.system.Os.setenv("NFS_PACE_WORKER_BARRIER",

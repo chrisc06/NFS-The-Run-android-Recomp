@@ -110,19 +110,38 @@ diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.179.cpp b/pc/generated/nfs
 diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.180.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.180.cpp
 --- a/pc/generated/nfs_main/nfs_the_run_recomp.180.cpp
 +++ b/pc/generated/nfs_main/nfs_the_run_recomp.180.cpp
-@@ -1,3 +1,8 @@
+@@ -1,3 +1,10 @@
 +#include <atomic>
 +#if defined(__ANDROID__)
++#include <cstdlib>
 +#include <unistd.h>
++#include "src/job_search.h"
 +#endif
 +#include <cstdio>
  #include "nfs_the_run_funcs.180.h"
  
  DEFINE_REX_FUNC(sub_82CB6F30) {
-@@ -2225,6 +2230,55 @@ loc_82DB924C:
+@@ -2224,7 +2231,72 @@
+ 	ctx.r3.u64 = REX_LOAD_U32(ctx.r31.u32 + 8);
  	// bl 0x833849f8
  	ctx.lr = 0x82DB9260;
++#if defined(__ANDROID__)
++  {
++    static const bool fast_search = [] {
++      const char* mode = std::getenv("NFS_JOB_SEARCH");
++      return mode && mode[0] == '1' && !mode[1];
++    }();
++    // This call consumes only the slot index. The original code below
++    // rechecks the owner and flags before it tries to claim the job.
++    if (fast_search && nfs::jobs::CanSearch(ctx.r3.u32, ctx.r4.u32, ctx.r5.u32)) {
++      ctx.r3.u64 = nfs::jobs::Search(REX_RAW_ADDR(ctx.r3.u32), ctx.r6.u8);
++    } else {
++      sub_833849F8(ctx, base);
++    }
++  }
++#else
  	sub_833849F8(ctx, base);
++#endif
 +#if defined(__ANDROID__)
 +  // Leave the first short burst of failed job lookups responsive. Once idle,
 +  // yield CPU time to the renderer and reset immediately when a job appears.

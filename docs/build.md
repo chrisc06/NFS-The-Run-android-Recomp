@@ -104,6 +104,10 @@ A second wait at `82FB05DC` checks how many workers have finished. On the Find X
 
 The Find X10 skips GPU timestamps during normal play. Frame counts still appear in `VK FRAME`. For GPU timings, cold-start with `--ez skipGpuTimers false` or enable `--ez profilePasses true`. A zero in `VK TIMING batches` means the interval has no GPU measurements. Run `python android-game/compare_frames.py trace.txt` to compare similar draw counts. It reports overall FPS from total swaps and elapsed time in each group, and shows `n/a` for missing GPU timings.
 
+To try the shorter job search on the Find X10, cold-start with `--ez jobSearch true`. The default is off. At `82DB9260` the game looks for work in a table of 256 slots followed by 16 blocks. The replacement reads the same pairs, checks their worker flags and compares priorities. It keeps the original search for other layouts. Job claiming, retrying and the delay after repeated misses are unchanged.
+
+Run [job_search_test.cpp](../tests/job_search_test.cpp) with Clang to check the table boundaries, worker masks and tie rules. Compare job thread CPU time, thermal status and steady driving on the same road. Keep `reuseIndexBindings` off for the first comparison so the two changes can be measured separately.
+
 ### Finding where shader exports spend CPU time
 
 Start Android with `--ez profileExports true` or PC with `--gpu.vulkan.profile_exports=true`. Run `python android-game/compare_frames.py trace.txt` on the captured log. This option is off by default and works with GPU timestamps disabled.
