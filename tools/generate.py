@@ -6,6 +6,9 @@ from pathlib import Path
 import shutil
 import subprocess
 
+from block_vectors import specialize
+
+VECTORS = "pc/generated/nfs_main/nfs_the_run_recomp.243.cpp"
 TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parent
 PC = ROOT / "pc"
@@ -51,16 +54,25 @@ def apply_fixes():
     for name, (original, patched) in files.items():
         current = digest(ROOT / name)
         if current == original:
-            todo.append("--include=" + name)
+            todo.append(name)
         elif current != patched:
             raise SystemExit(f"Unexpected edits in {name}. Back them up before regenerating.")
-    if todo:
+    # Generate the two long ARM64 transforms from the local input instead of
+    # embedding copies of the game routines in guest.patch.
+    if VECTORS in todo:
+        unit = ROOT / VECTORS
+        data = specialize(unit.read_text(encoding="utf-8")).encode("utf-8")
+        if hashlib.sha256(data).hexdigest() != files[VECTORS][1]:
+            raise SystemExit(f"Unexpected vector transform output for {VECTORS}.")
+        unit.write_bytes(data)
+    includes = ["--include=" + name for name in todo if name != VECTORS]
+    if includes:
         cmd = ["git", "-c", "core.autocrlf=false", "apply", "--no-index",
-               "--whitespace=nowarn", *todo, TOOLS / "guest.patch"]
+               "--whitespace=nowarn", *includes, TOOLS / "guest.patch"]
         subprocess.run(cmd, check=True, cwd=ROOT)
-        for name, (_, patched) in files.items():
-            if digest(ROOT / name) != patched:
-                raise SystemExit(f"Patch verification failed for {name}.")
+    for name in todo:
+        if digest(ROOT / name) != files[name][1]:
+            raise SystemExit(f"Patch verification failed for {name}.")
     print(f"Verified {len(files)} modified translation units. Patched {len(todo)} this run.")
 
 

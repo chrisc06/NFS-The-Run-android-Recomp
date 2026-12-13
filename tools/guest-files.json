@@ -154,5 +154,9 @@
   "pc/generated/nfs_splash/nfs_the_run_recomp.1.cpp": [
     "0edce45ec55e2ad4a4dbcc43ab8d35c34028b705741f17fff2c56df58dfa6a0f",
     "9c8c2e3eec51ee9ffb6d94d6654906ed242687694ba609bf43d599755c7a12f3"
+  ],
+  "pc/generated/nfs_main/nfs_the_run_recomp.243.cpp": [
+    "8d5d54229e5425459d62d44c4ae85e2215f2543d4cd88648767d6e5fe1ccd2f6",
+    "858787d0dc002a0a61b1f849a2e877a544bba6a2c9a0f1f7be38a6105c603bee"
   ]
 }

@@ -96,6 +96,8 @@ For a comparison, start the app from a stopped state. `--ez levelPreload false` 
 
 ### Checking CPU use on the Find X10
 
+The front end spends much of its CPU time in two image transforms inside `83198108`. On Android ARM64, [the generator](../tools/block_vectors.py) converts these two straight-line blocks to NEON and checks for saturation at the end of each block. PC builds keep the generated instructions. The [vector test](../tests/block_vectors_test.cpp) checks arithmetic limits, variable shifts, byte ordering and overlapping source and destination registers. Compare time in the menu separately from race performance.
+
 The game polls a completion counter while the GPU works. The ARM64 build keeps the first 32 checks fast. If the counter stays unchanged, the worker sleeps briefly between checks. Progress resets the delay. The game still checks for completion and timeouts on every pass.
 
 For a comparison, cold-start with `--ez paceCounterWait false`. Use the same race and keep terrain synchronization enabled in both runs. Compare JobManager3 CPU time, frame times and thermal status after the phone has cooled. The delay is enabled by default only on the Find X10.
