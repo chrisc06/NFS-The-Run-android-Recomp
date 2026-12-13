@@ -1,51 +1,28 @@
 diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.111.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.111.cpp
 --- a/pc/generated/nfs_main/nfs_the_run_recomp.111.cpp
 +++ b/pc/generated/nfs_main/nfs_the_run_recomp.111.cpp
-@@ -1,3 +1,9 @@
+@@ -1 +1,6 @@
 +#if defined(__ANDROID__)
-+#include <cstdlib>
-+#include <unistd.h>
++#include "src/counter_wait.h"
 +#endif
 +#include <atomic>
 +#include <cstdio>
  #include "nfs_the_run_funcs.111.h"
- 
- DEFINE_REX_FUNC(sub_82CB4960) {
-@@ -28,6 +34,14 @@
- 
+@@ -29,3 +34,6 @@
  DEFINE_REX_FUNC(sub_82CBE000) {
  	REX_FUNC_PROLOGUE();
 +#if defined(__ANDROID__)
-+    static const bool pace_wait = [] {
-+        const char* mode = std::getenv("NFS_PACE_COUNTER_WAIT");
-+        return mode && mode[0] == '1';
-+    }();
-+    unsigned last_count = 0, unchanged = 0;
++    nfs::CounterWait wait;
 +#endif
-+	{ static std::atomic_uint count{0}; const auto n=count.fetch_add(1,std::memory_order_relaxed); if(n<8 || n%100000==0) std::fprintf(stderr,"LOAD 82CBE000 n=%u lr=%08X args=%08X,%08X,%08X,%08X\n",n,static_cast<unsigned>(ctx.lr),ctx.r3.u32,ctx.r4.u32,ctx.r5.u32,ctx.r6.u32); }
  	u32 ea{};
- 	// mflr r12
- 	ctx.r12.u64 = ctx.lr;
-@@ -150,6 +164,19 @@
- 	// cmplw cr6,r9,r11
- 	ctx.cr6.Compare<u32>(ctx.r9.u32, ctx.r11.u32, ctx.xer);
+@@ -152,2 +160,7 @@
  	// blt cr6,0x82cbe0b8
 +#if defined(__ANDROID__)
-+    // The guest delay hints in this poll loop compile away on ARM64.
-+    // Back off only on a stalled counter. Keep the guest timeout and exit checks.
-+    if (pace_wait && ctx.cr6.lt) {
-+        const unsigned count = ctx.r10.u32 - ctx.r11.u32;
-+        if (count != last_count) {
-+            last_count = count;
-+            unchanged = 0;
-+        } else if (++unchanged >= 32) {
-+            usleep(unchanged < 40 ? 60 : 160);
-+        }
-+    }
++    // Recover the polled word from the guest subtraction. Leave its timeout
++    // and branch intact even when the recompiled delay hints do nothing.
++    if (ctx.cr6.lt) wait.Poll(ctx.r10.u32 - ctx.r11.u32);
 +#endif
  	if (ctx.cr6.lt) goto loc_82CBE0B8;
- loc_82CBE0E4:
- 	// addi r3,r1,80
 diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.118.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.118.cpp
 --- a/pc/generated/nfs_main/nfs_the_run_recomp.118.cpp
 +++ b/pc/generated/nfs_main/nfs_the_run_recomp.118.cpp
@@ -1418,3 +1395,26 @@ diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.122.cpp b/pc/generated/nfs
 +        [&](u32 address, float value) { REX_STORE_U32(address, std::bit_cast<u32>(value)); });
 +#endif
  loc_82CB4B90:
+diff --git a/pc/generated/nfs_splash/nfs_the_run_recomp.1.cpp b/pc/generated/nfs_splash/nfs_the_run_recomp.1.cpp
+--- a/pc/generated/nfs_splash/nfs_the_run_recomp.1.cpp
++++ b/pc/generated/nfs_splash/nfs_the_run_recomp.1.cpp
+@@ -1 +1,4 @@
++#if defined(__ANDROID__)
++#include "src/counter_wait.h"
++#endif
+ #include "nfs_the_run_funcs.1.h"
+@@ -2987,3 +2990,6 @@
+ DEFINE_REX_FUNC(sub_830DC270) {
+ 	REX_FUNC_PROLOGUE();
++#if defined(__ANDROID__)
++    nfs::CounterWait wait;
++#endif
+ 	u32 ea{};
+@@ -3092,2 +3098,7 @@
+ 	// blt cr6,0x830dc300
++#if defined(__ANDROID__)
++    // Recover the polled word from the guest subtraction. Leave its timeout
++    // and branch intact even when the recompiled delay hints do nothing.
++    if (ctx.cr6.lt) wait.Poll(ctx.r10.u32 - ctx.r11.u32);
++#endif
+ 	if (ctx.cr6.lt) goto loc_830DC300;
