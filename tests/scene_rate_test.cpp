@@ -6,6 +6,12 @@
 using namespace rex::gpu::vulkan::scene_rate;
 
 int main() {
+  // Check all combinations, including color-only overlays with Never depth.
+  for (unsigned colors = 0; colors < 16; ++colors) {
+    assert(!HasSceneAttachments(colors << 1));
+    assert(HasSceneAttachments((colors << 1) | 1) == (colors != 0));
+  }
+
   Controller c;
   assert(c.Update(0, 0) == 0);
   assert(c.Update(1, 1000) == 1);

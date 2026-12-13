@@ -36,6 +36,13 @@ struct Controller {
   }
 };
 
+// RenderPassKey uses bit 0 for depth and bits 1..4 for colour. Without
+// depth the guest comparison field defaults to Never, which can still make
+// the Vulkan state say depthTestEnable. It does not identify a scene draw.
+constexpr bool HasSceneAttachments(unsigned mask) {
+  return (mask & 1u) && (mask & 0x1eu);
+}
+
 struct Extent {
   unsigned width, height;
 };

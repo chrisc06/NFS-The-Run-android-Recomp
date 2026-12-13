@@ -3297,7 +3297,7 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
   const bool coarse = supports_rate && !multisample_state.sampleShadingEnable &&
                       depth_stencil_state.depthTestEnable &&
                       depth_stencil_state.depthCompareOp != VK_COMPARE_OP_ALWAYS &&
-                      (description.render_pass_key.depth_and_color_used & 0x1E) &&
+                      scene_rate::HasSceneAttachments(description.render_pass_key.depth_and_color_used) &&
                       !creation_arguments.pixel_shader->GetShader().GetMemExportEMWritten();
   unsigned scene_rate = 0;
   if (coarse && props.set_scene_rate) {
