@@ -43,6 +43,10 @@ class DeferredCommandBuffer {
   };
   void Execute(VkCommandBuffer command_buffer, PassTrace* trace = nullptr);
 
+  size_t RecordingPosition() const { return command_stream_.Size(); }
+  void MoveTextureCommands(size_t start);
+  void PlacePassEndBefore(size_t start, size_t end);
+
   void QueueGeometryCopies(VkBuffer src, VkBuffer dst, const std::vector<VkBufferCopy>& copies) {
     auto& pass = *reinterpret_cast<ArgsVkBeginRenderPass*>(command_stream_.Data() + draw_begin_offset_);
     if (!pass.geometry_count || geometry_groups_.back().src != src ||

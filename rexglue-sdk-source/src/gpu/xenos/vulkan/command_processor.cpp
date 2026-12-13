@@ -93,6 +93,7 @@ struct FrameStats {
   unsigned export_submits = 0, export_waits = 0;
   long long pipeline_ns = 0, record_ns = 0, submit_ns = 0, fence_ns = 0;
   unsigned grouped_uploads = 0, overlapping_uploads = 0;
+  unsigned texture_groups = 0, texture_conflicts = 0, geometry_passes = 0;
   unsigned delta_queued = 0;
   unsigned transfer_count = 0, transfer_queued = 0;
   long long transfer_us = 0, transfer_bytes = 0;
@@ -217,6 +218,10 @@ void ReportFrameStats() {
   if (stats.index_draws) {
     std::fprintf(stderr, "VK INDEX draws=%u binds=%u reused=%u\n", stats.index_draws,
                  stats.index_binds, stats.index_draws - stats.index_binds);
+  }
+  if (stats.texture_groups || stats.texture_conflicts) {
+    std::fprintf(stderr, "VK GROUPS passes=%u moved=%u conflicts=%u\n",
+                 stats.geometry_passes, stats.texture_groups, stats.texture_conflicts);
   }
   if (stats.grouped_uploads || stats.overlapping_uploads) {
     std::fprintf(stderr, "VK GEOMETRY grouped=%u overlap=%u\n",
@@ -3220,12 +3225,12 @@ bool VulkanCommandProcessor::SubmitBarriers(bool force_end_render_pass) {
   REX_ASSERT(submission_open_);
   SplitPendingBarrier();
   if (pending_barriers_.empty()) {
-    if (force_end_render_pass) {
+    if (force_end_render_pass && !texture_batch_.Active()) {
       EndRenderPass();
     }
     return false;
   }
-  EndRenderPass();
+  if (!texture_batch_.Active()) EndRenderPass();
   for (auto it = pending_barriers_.cbegin(); it != pending_barriers_.cend(); ++it) {
     auto it_next = std::next(it);
     bool is_last = it_next == pending_barriers_.cend();
@@ -3341,6 +3346,7 @@ void VulkanCommandProcessor::SubmitBarriersAndEnterRenderTargetCacheRenderPass(
   }
   if (!use_dynamic_rendering && GetVulkanSettings().batch_geometry.Get() &&
       render_target_cache_->GetLastUpdateRenderPassKey().depth_and_color_used == 31) {
+    ++stats.geometry_passes;
     geometry_pages_.Begin();
   }
   in_render_pass_ = true;
@@ -4156,7 +4162,41 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   u32 used_texture_mask =
       vertex_shader->GetUsedTextureMaskAfterTranslation() |
       (pixel_shader != nullptr ? pixel_shader->GetUsedTextureMaskAfterTranslation() : 0);
+#if defined(__ANDROID__)
+  static const bool allow_texture_groups = [] {
+    const char* option = std::getenv("NFS_TERRAIN_TEXTURES");
+    return option && option[0] == '1' && !option[1];
+  }();
+  // Only classic four-target terrain draws with no outstanding barriers.
+  // The geometry page tracker stops on exports or unsupported vertex fetches.
+  if (allow_texture_groups && geometry_pages_.Enabled() && in_render_pass_ &&
+      !active_occlusion_query_.valid && !memexport_writes_possible &&
+      TerrainTextureBatch::Matches(vertex_shader->GetUcodeDataHash(), used_texture_mask) &&
+      current_render_pass_ && !current_transfer_dest_view_ && pending_barriers_.empty() &&
+      pending_barriers_buffer_memory_barriers_.empty() &&
+      pending_barriers_image_memory_barriers_.empty()) {
+    texture_batch_.Begin();
+  }
+#endif
+  const size_t texture_start = deferred_command_buffer_.RecordingPosition();
   texture_cache_->RequestTextures(used_texture_mask);
+  if (texture_batch_.Active()) {
+    // Capture the final transition to shader sampling in the same range.
+    SubmitBarriers(false);
+    const bool safe = texture_batch_.Finish();
+    const size_t end = deferred_command_buffer_.RecordingPosition();
+    if (end > texture_start) {
+      if (safe) {
+        deferred_command_buffer_.MoveTextureCommands(texture_start);
+        ++stats.texture_groups;
+      } else {
+        // Keep the entire request in order, outside the previous pass.
+        EndRenderPass();
+        deferred_command_buffer_.PlacePassEndBefore(texture_start, end);
+        ++stats.texture_conflicts;
+      }
+    }
+  }
 
 #if defined(__ANDROID__)
   // This shader passes vf0.xyz straight to oPos with w=1. Restrict the

@@ -17,6 +17,7 @@
 #include <rex/platform/perf.h>
 #include "gpu/xenos/vulkan/command_processor.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
+#include "gpu/xenos/vulkan/terrain_texture_batch.h"
 #include <rex/math.h>
 
 namespace rex::gpu::vulkan {
@@ -44,6 +45,20 @@ void DeferredCommandBuffer::BoundDrawArea(const VkRect2D& scissor, VkExtent2D li
   };
   area.width = expand(area.width, scissor.offset.x, scissor.extent.width, limit.width);
   area.height = expand(area.height, scissor.offset.y, scissor.extent.height, limit.height);
+}
+
+// Move complete commands only. Pass metadata and geometry offsets are indices,
+// so growing the stream while loading textures cannot invalidate them.
+void DeferredCommandBuffer::MoveTextureCommands(size_t start) {
+  REX_ASSERT(classic_draw_ && start > draw_begin_offset_);
+  draw_begin_offset_ += TerrainTextureBatch::MoveTail(
+      command_stream_.Data(), draw_begin_offset_ - kCommandHeaderSizeElements, start,
+      command_stream_.Size());
+}
+
+void DeferredCommandBuffer::PlacePassEndBefore(size_t start, size_t end) {
+  REX_ASSERT(command_stream_.Size() == end + kCommandHeaderSizeElements);
+  TerrainTextureBatch::MoveTail(command_stream_.Data(), start, end, command_stream_.Size());
 }
 
 void DeferredCommandBuffer::Reset() {

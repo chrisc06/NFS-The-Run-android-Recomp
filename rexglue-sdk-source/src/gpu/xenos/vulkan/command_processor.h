@@ -36,6 +36,7 @@
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
 #include "gpu/xenos/vulkan/dynamic_constants.h"
 #include "gpu/xenos/vulkan/geometry_pages.h"
+#include "gpu/xenos/vulkan/terrain_texture_batch.h"
 #include "gpu/xenos/vulkan/index_binding.h"
 #include "gpu/xenos/vulkan/vulkan_xenos_graphics_driver.h"
 #include "gpu/xenos/vulkan/pipeline_cache.h"
@@ -205,12 +206,20 @@ class VulkanCommandProcessor : public CommandProcessor {
                               u32 src_queue_family_index = VK_QUEUE_FAMILY_IGNORED,
                               u32 dst_queue_family_index = VK_QUEUE_FAMILY_IGNORED,
                               bool skip_if_equal = true);
+  void CheckTextureRead(u32 address, u32 length) {
+    texture_batch_.CheckRange(geometry_pages_, address, length);
+  }
+  void CheckTextureImage(bool unscaled_2d, bool unused, u64 last_use) {
+    texture_batch_.CheckImage(unscaled_2d, unused, last_use, GetCurrentSubmission());
+  }
+
   // Reserve only whole pages untouched by all previous draws in this pass.
   bool TryBatchGeometry(const std::vector<std::pair<u32, u32>>& ranges, u32 page_shift);
 
   /**
    * @param force_end_render_pass Whether to end the render pass even without barriers.
-   * @return True when barriers were submitted, which closes the render pass.
+   * @return True when barriers were submitted. Texture batches decide where
+   * to end the pass after validating all recorded copies and transitions.
    */
   bool SubmitBarriers(bool force_end_render_pass);
 
@@ -848,6 +857,7 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool reuse_index_bindings_ = false;
   IndexBinding<VkBuffer> index_binding_;
   bool fetching_geometry_ = false;
+  TerrainTextureBatch texture_batch_;
   bool in_render_pass_ = false;
 
   /** Exactly one of the title and external graphics pipelines is bound, the other is null. */

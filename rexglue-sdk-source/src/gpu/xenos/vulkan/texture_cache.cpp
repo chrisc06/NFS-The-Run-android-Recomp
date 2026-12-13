@@ -1148,6 +1148,16 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
                                                                bool load_mips) {
   VulkanTexture& vulkan_texture = static_cast<VulkanTexture&>(texture);
   TextureKey texture_key = vulkan_texture.GetKey();
+  // Never replace an image an earlier draw in this submission may sample.
+  command_processor_.CheckTextureImage(
+      !texture_key.scaled_resolve && texture_key.dimension == xenos::DataDimension::k2DOrStacked,
+      vulkan_texture.IsUnused(), texture.GetLastUsageSubmissionIndex());
+  if (load_base) {
+    command_processor_.CheckTextureRead(texture_key.base_page << 12, texture.GetGuestBaseSize());
+  }
+  if (load_mips) {
+    command_processor_.CheckTextureRead(texture_key.mip_page << 12, texture.GetGuestMipsSize());
+  }
 
   const HostFormatPair& host_format_pair = GetHostFormatPair(texture_key);
   bool host_format_is_signed;

@@ -207,6 +207,7 @@ class VulkanTextureCache final : public TextureCache {
     ~VulkanTexture();
 
     VkImage GetImage() const { return image_; }
+    bool IsUnused() const { return usage_ == Usage::kUndefined; }
 
     /**
      * Sets the usage without a transition, the caller inserts the barrier.

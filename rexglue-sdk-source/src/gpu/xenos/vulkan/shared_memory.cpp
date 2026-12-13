@@ -256,6 +256,10 @@ bool VulkanSharedMemory::UploadRanges(const std::vector<std::pair<u32, u32>>& up
   if (upload_page_ranges.empty()) {
     return true;
   }
+  for (const auto& range : upload_page_ranges) {
+    command_processor_.CheckTextureRead(range.first << GetPageSizeLog2(),
+                                        range.second << GetPageSizeLog2());
+  }
   const bool batch = last_usage_ == Usage::kRead &&
       command_processor_.TryBatchGeometry(upload_page_ranges, GetPageSizeLog2());
   if (!batch) {
