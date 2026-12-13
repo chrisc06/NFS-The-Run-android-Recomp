@@ -57,6 +57,8 @@ class VulkanSettings : public SettingOwner {
               "Read back the Android vertex copy fallback on the completion worker", kRequiresRestart);
   REX_SETTING(bool, direct_depth_clears, false,
               "Use single-sample tile clears for The Run depth rectangles", kRequiresRestart);
+  REX_SETTING(bool, specialize_linear_outputs, false,
+              "Skip gamma conversion code for linear pixel shader outputs", kRequiresRestart);
   REX_SETTING(bool, specialize_alpha_to_mask, false,
               "Omit unused alpha-to-coverage outputs in Android pixel shaders", kRequiresRestart);
   REX_SETTING(bool, queue_pixel_exports, false,

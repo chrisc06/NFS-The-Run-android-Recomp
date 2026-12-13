@@ -106,6 +106,10 @@ The Find X10 also pauses for 25 microseconds after 32 consecutive empty searches
 
 The Find X10 skips GPU timestamps during normal play. Frame counts still appear in `VK FRAME`. For GPU timings, cold-start with `--ez skipGpuTimers false` or enable `--ez profilePasses true`. A zero in `VK TIMING batches` means the interval has no GPU measurements. Run `python android-game/compare_frames.py trace.txt` to compare similar draw counts. It reports overall FPS from total swaps and elapsed time in each group, and shows `n/a` for missing GPU timings.
 
+On the Find X10, cold-start with `--ez linearOutputs true` to test simpler pixel shaders. The default is off. When none of a shader's outputs needs gamma conversion, Vulkan can write the biased color directly. If even one output needs conversion, the shader keeps the original per-target checks. This leaves lighting, resolution and alpha testing unchanged. The [output test](../tests/linear_outputs_test.cpp) covers all 512 combinations of output masks, formats and storage modes.
+
+The first visit with this option can compile new pipelines. Compare warmed runs on the same road, with the same profiling options. Disabled shader variants stay in the disk cache and are skipped during preload. The `linearLights` setting controls a separate part of the engine.
+
 To try the shorter job search on the Find X10, cold-start with `--ez jobSearch true`. The default is off. At `82DB9260` the game looks for work in a table of 256 slots followed by 16 blocks. The replacement reads the same pairs, checks their worker flags and compares priorities. It keeps the original search for other layouts. Job claiming, retrying and the delay after repeated misses are unchanged.
 
 Run [job_search_test.cpp](../tests/job_search_test.cpp) with Clang to check the table boundaries, worker masks and tie rules. Compare job thread CPU time, thermal status and steady driving on the same road. Keep `reuseIndexBindings` off for the first comparison so the two changes can be measured separately.

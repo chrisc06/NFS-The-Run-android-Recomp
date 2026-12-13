@@ -17,6 +17,7 @@
 #include <fstream>
 #include <rex/level_signal.h>
 #include "gpu/xenos/vulkan/level_warmup.h"
+#include "gpu/xenos/vulkan/linear_outputs.h"
 #include "gpu/xenos/host/vulkan/vulkan_instance.h"
 #endif
 
@@ -292,6 +293,19 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
           ++pipeline_storage_skipped_unsupported_count;
           continue;
         }
+#if defined(__ANDROID__)
+        // Skip variants that this launch cannot request. Keep their records
+        // on disk so a later launch can use them again.
+        if (pipeline_stored_description.description.pixel_shader_hash) {
+          const SPIRVShaderTranslator::Modification mod(
+              pipeline_stored_description.description.pixel_shader_modification);
+          const auto& settings = command_processor_.GetVulkanSettings();
+          if ((mod.pixel.linear_color_outputs && !settings.specialize_linear_outputs.Get()) ||
+              (mod.pixel.omit_alpha_to_mask && !settings.specialize_alpha_to_mask.Get())) {
+            continue;
+          }
+        }
+#endif
         pipeline_stored_descriptions[pipeline_storage_kept_count++] = pipeline_stored_description;
         shader_translations_needed.emplace(
             pipeline_stored_description.description.vertex_shader_hash,
@@ -898,6 +912,15 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentPixelShaderMo
       }
     }
 #if defined(__ANDROID__)
+    if (command_processor_.GetVulkanSettings().specialize_linear_outputs.Get()) {
+      modification.pixel.linear_color_outputs = CanSkipOutputGamma(
+          shader.GetWritesColorTargets(), render_target_cache_.IsGammaRenderTargetAsUnorm16(),
+          [&](unsigned i) {
+            const auto info = regs.Get<xenos::reg::RB_COLOR_INFO>(
+                xenos::reg::RB_COLOR_INFO::kRTRegisterIndices[i]);
+            return info.color_format == xenos::ColorRenderTargetFormat::k_8_8_8_8_GAMMA;
+          });
+    }
     // Re-evaluate the mask enable on every draw. Alpha testing and shader kills
     // are independent of the optional sample mask output.
     if (modification.pixel.depth_stencil_mode == DepthStencilMode::kNoModifiers &&

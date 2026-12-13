@@ -80,6 +80,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       DepthStencilMode depth_stencil_mode : 3;
       /** Zero keeps the dynamic coverage path used by existing pipeline caches. */
       u32 omit_alpha_to_mask : 1;
+      /** Zero preserves per-target gamma selection in existing shader cache keys. */
+      u32 linear_color_outputs : 1;
     } pixel;
     u64 value = 0;
 

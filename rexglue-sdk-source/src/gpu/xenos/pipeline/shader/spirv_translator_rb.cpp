@@ -1166,6 +1166,9 @@ void SPIRVShaderTranslator::CompleteFragmentShaderInMain() {
 
         if_rt_write_mask_not_empty.MakeEndIf();
         if_fsi_color_written.MakeEndIf();
+      } else if (GetSPIRVShaderModification().pixel.linear_color_outputs) {
+        // Keep the exponent bias and all four channels, including alpha.
+        builder_->createStore(color, color_variable);
       } else {
         uint_vector_temp_.clear();
         uint_vector_temp_.push_back(0);
