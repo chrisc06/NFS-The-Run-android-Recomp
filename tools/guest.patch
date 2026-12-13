@@ -1132,3 +1132,56 @@ diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.217.cpp b/pc/generated/nfs
  loc_82FB05E0:
  	// lwz r10,60(r31)
  	ctx.r10.u64 = REX_LOAD_U32(ctx.r31.u32 + 60);
+diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.55.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.55.cpp
+--- a/pc/generated/nfs_main/nfs_the_run_recomp.55.cpp
++++ b/pc/generated/nfs_main/nfs_the_run_recomp.55.cpp
+@@ -1,4 +1,7 @@
+ #include "nfs_the_run_funcs.55.h"
++#if defined(__ANDROID__) && defined(__aarch64__)
++#include "src/plant_visibility.h"
++#endif
+ 
+ DEFINE_REX_FUNC(sub_82CB1E50) {
+ 	REX_FUNC_PROLOGUE();
+@@ -12810,7 +12813,11 @@
+ 	// vmsum3fp128 v10,v10,v10
+ 	simde_mm_store_ps(ctx.v10.f32, simde_mm_dp_ps(simde_mm_load_ps(ctx.v10.f32), simde_mm_load_ps(ctx.v10.f32), 0xEF));
+ 	// vcmpgtfp128. v8,v10,v108
++#if defined(__ANDROID__) && defined(__aarch64__)
++    vst1q_u32(ctx.v8.u32, nfs::visibility::Greater(vld1q_f32(ctx.v10.f32), vld1q_f32(ctx.v108.f32)));
++#else
+ 	simde_mm_store_ps(ctx.v8.f32, simde_mm_cmpgt_ps(simde_mm_load_ps(ctx.v10.f32), simde_mm_load_ps(ctx.v108.f32)));
++#endif
+ 	ctx.cr6.SetFromMask(simde_mm_load_ps(ctx.v8.f32), 0xF);
+ 	// blt cr6,0x831c3f24
+ 	if (ctx.cr6.lt) goto loc_831C3F24;
+@@ -12876,7 +12883,11 @@
+ 	simde_mm_store_si128((simde__m128i*)ctx.v8.u8, simde_mm_shuffle_epi8(simde_mm_load_si128((simde__m128i*)REX_RAW_ADDR(ea)), simde_mm_load_si128((simde__m128i*)kVectorMaskL)));
+ 	// vcmpgtfp. v8,v10,v8
+ 	ctx.fpscr.SetFlushMode(ctx.vscr.nj);
++#if defined(__ANDROID__) && defined(__aarch64__)
++    vst1q_u32(ctx.v8.u32, nfs::visibility::Greater(vld1q_f32(ctx.v10.f32), vld1q_f32(ctx.v8.f32)));
++#else
+ 	simde_mm_store_ps(ctx.v8.f32, simde_mm_cmpgt_ps(simde_mm_load_ps(ctx.v10.f32), simde_mm_load_ps(ctx.v8.f32)));
++#endif
+ 	ctx.cr6.SetFromMask(simde_mm_load_ps(ctx.v8.f32), 0xF);
+ 	// blt cr6,0x831c3d6c
+ 	if (ctx.cr6.lt) goto loc_831C3D6C;
+@@ -12946,6 +12957,9 @@
+ 	ctx.r4.u64 = REX_STACK_LOAD_U32(ctx.r1.u32 + 84);
+ 	// vmsum4fp128 v8,v1,v8
+ 	simde_mm_store_ps(ctx.v8.f32, simde_mm_dp_ps(simde_mm_load_ps(ctx.v1.f32), simde_mm_load_ps(ctx.v8.f32), 0xFF));
++#if defined(__ANDROID__) && defined(__aarch64__)
++    nfs::visibility::CheckPlanes(ctx);
++#else
+ 	// vmaxfp v7,v7,v3
+ 	simde_mm_store_ps(ctx.v7.f32, simde_mm_max_ps(simde_mm_load_ps(ctx.v7.f32), simde_mm_load_ps(ctx.v3.f32)));
+ 	// vmaxfp v4,v2,v4
+@@ -12965,6 +12979,7 @@
+ 	ctx.v8.u32[1] = ctx.v8.u32[1] >> (ctx.v5.u8[4] & 0x1F);
+ 	ctx.v8.u32[2] = ctx.v8.u32[2] >> (ctx.v5.u8[8] & 0x1F);
+ 	ctx.v8.u32[3] = ctx.v8.u32[3] >> (ctx.v5.u8[12] & 0x1F);
++#endif
+ 	// stvewx v8,r0,r9
+ 	ea = (ctx.r9.u32) & ~0x3;
+ 	REX_STORE_U32(ea, ctx.v8.u32[3 - ((ea & 0xF) >> 2)]);
