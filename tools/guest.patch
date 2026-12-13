@@ -181,7 +181,7 @@ diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.147.cpp b/pc/generated/nfs
  #include "nfs_the_run_funcs.147.h"
  
  DEFINE_REX_FUNC(sub_82CB62B0) {
-@@ -1466,6 +1470,27 @@
+@@ -1466,6 +1470,34 @@
  	ctx.r10.s64 = 96;
  	// li r11,112
  	ctx.r11.s64 = 112;
@@ -194,14 +194,21 @@ diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.147.cpp b/pc/generated/nfs
 +    if (copy_blocks) {
 +      const u32 dst = ctx.r31.u32;
 +      const u32 src = ctx.r30.u32;
-+      const u32 bytes = nfs::copy::PrefixBytes(dst, src, ctx.r29.u32);
++      const u32 size = ctx.r29.u32;
++      const u32 bytes = nfs::copy::BlockBytes(dst, src, size);
 +      if (bytes) {
-+        nfs::copy::CopyPrefix(REX_RAW_ADDR(dst), REX_RAW_ADDR(src), bytes, ctx.r29.u32);
-+        if (ctx.r29.u32 > 256) ctx.r4.s64 = 128;
++        const u32 prefix = bytes - 128;
++        auto* output = REX_RAW_ADDR(dst);
++        const auto* input = REX_RAW_ADDR(src);
++        nfs::copy::CopyPrefix(output, input, prefix, size);
++        nfs::copy::LastBlock(ctx, output + prefix, input + prefix);
++        if (size > 256) ctx.r4.s64 = 128;
++        ctx.cr6.Compare<u32>(size - prefix, 256, ctx.xer);
 +        ctx.r31.u64 += bytes;
 +        ctx.r30.u64 += bytes;
 +        ctx.r29.u64 -= bytes;
-+        ctx.ctr.u64 = 1;
++        ctx.ctr.u64 = 0;
++        goto loc_82D51618;
 +      }
 +    }
 +  }

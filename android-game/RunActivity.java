@@ -195,7 +195,7 @@ public final class RunActivity extends SDLActivity {
             android.system.Os.setenv("NFS_VECTOR_COMPARE",
                     testedDevice && getIntent().getBooleanExtra("vectorCompare", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_COPY_BLOCKS",
-                    testedDevice && getIntent().getBooleanExtra("copyBlocks", false) ? "1" : "0", true);
+                    testedDevice && getIntent().getBooleanExtra("copyBlocks", true) ? "1" : "0", true);
             android.system.Os.setenv("NFS_MIX_BLOCKS",
                     testedDevice && getIntent().getBooleanExtra("mixBlocks", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_JOB_SEARCH",
