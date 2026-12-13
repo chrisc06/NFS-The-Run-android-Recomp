@@ -4142,13 +4142,19 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
 #if defined(__ANDROID__)
   // This shader passes vf0.xyz straight to oPos with w=1. Restrict the
   // shortcut to the game's screen-space, non-indexed, uncullable clear.
-  if (is_rasterization_done && edram_mode == xenos::EDRAMMode::kDepthOnly &&
-      prim_type == xenos::PrimitiveType::kRectangleList && index_count == 3 &&
+  if (is_rasterization_done && prim_type == xenos::PrimitiveType::kRectangleList &&
+      index_count == 3 &&
       !index_buffer_info && !memexport_writes_possible && !active_occlusion_query_.valid &&
       vertex_shader->GetUcodeDataHash() == 0x1E6883FCCDE1F688ull &&
       GetVulkanSettings().direct_depth_clears.Get() &&
+      (edram_mode == xenos::EDRAMMode::kDepthOnly ||
+       (edram_mode == xenos::EDRAMMode::kColorDepth && normalized_color_mask == 0xf &&
+        normalized_depth_control.value == 0x8777 && pixel_shader &&
+        pixel_shader->IsImplicitEarlyZWriteAllowed() &&
+        !draw_state::IsCoverageAlphaDependent(regs.Get<xenos::reg::RB_COLORCONTROL>()))) &&
       regs.Get<xenos::reg::RB_SURFACE_INFO>().msaa_samples == xenos::MSAASamples::k4X &&
-      regs.Get<xenos::reg::RB_STENCILREFMASK>().stencilwritemask == 0xff &&
+      (!normalized_depth_control.stencil_enable ||
+       regs.Get<xenos::reg::RB_STENCILREFMASK>().stencilwritemask == 0xff) &&
       regs.Get<xenos::reg::PA_CL_VTE_CNTL>().value == 0x300 &&
       regs.Get<xenos::reg::PA_CL_CLIP_CNTL>().value == 0x10000 &&
       regs.Get<xenos::reg::PA_SU_SC_MODE_CNTL>().value == 0x10000 &&
@@ -4167,9 +4173,14 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
           xyz[j] = xenos::GPUSwap(vertices[(j / 3) * 7 + j % 3], fetch.endian);
         }
         // Preserve the original clipping behavior if negative Z cannot be clamped.
+        const bool paired = edram_mode == xenos::EDRAMMode::kColorDepth;
         if ((xyz[2] >= 0.0f || device_properties.depthClamp) &&
-            render_target_cache_->TryDirectDepthClear(xyz, normalized_depth_control.value)) {
-          return true;
+            render_target_cache_->TryDirectDepthClear(
+                xyz, normalized_depth_control.value, paired ? vertex_shader : nullptr)) {
+          if (!paired) return true;
+          // The tests always pass. Keep the original color draw and its
+          // blending, but don't reacquire the cleared depth tiles at 4x.
+          normalized_depth_control.value = 0;
         }
       }
     }

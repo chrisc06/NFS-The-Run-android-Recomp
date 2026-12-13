@@ -9,14 +9,27 @@ namespace rex::gpu::vulkan {
 // whole tiles are interchangeable without knowing the within-tile swizzle.
 struct DepthTileClear {
   uint32_t pitch, left, top, width, height;
-  bool stencil_only;
+  bool clear_depth, clear_stencil;
   float depth;
+
+  // A combined draw keeps its original color pipeline. Only separate
+  // non-wrapping tile ranges whose full row spans don't intersect.
+  bool CanSplitColor(uint32_t color_base, uint32_t depth_base, bool color_64bpp,
+                     uint32_t color_height) const {
+    if (!clear_depth || !clear_stencil || left || top || color_height != height * 8) return false;
+    const uint32_t depth_tiles = pitch * height;
+    const uint32_t color_tiles = depth_tiles << unsigned(color_64bpp);
+    return color_base < 2048 && depth_base < 2048 &&
+           color_base + color_tiles <= 2048 && depth_base + depth_tiles <= 2048 &&
+           (color_base + color_tiles <= depth_base || depth_base + depth_tiles <= color_base);
+  }
 
   static bool Decode(const float (&xyz)[9], uint32_t pitch_pixels,
                      uint32_t clip_width, uint32_t clip_height,
                      uint32_t depth_control, bool float_depth, DepthTileClear& out) {
-    // Always replace stencil, optionally also always write depth.
-    if (depth_control != 0x8701 && depth_control != 0x8777) return false;
+    // Always pass and replace the selected planes. In particular 0x76
+    // disables stencil, so the existing stencil bytes must survive.
+    if (depth_control != 0x8701 && depth_control != 0x8777 && depth_control != 0x76) return false;
     if (!pitch_pixels || pitch_pixels > 4096 || pitch_pixels % 40) return false;
     const float l = xyz[0], t = xyz[1], r = xyz[3], b = xyz[7], z = xyz[2];
     if (!(l >= 0 && t >= 0 && r > l && b > t && r <= pitch_pixels &&
@@ -31,7 +44,8 @@ struct DepthTileClear {
     if (z != 0.0f && (float_depth || (z != 1.0f && !(z >= -0x1p-27f && z < 0)))) return false;
     const uint32_t pitch = pitch_pixels / 40;
     if ((y1 - 1) * pitch + x1 > 2048) return false;
-    out = {pitch, x0, y0, x1 - x0, y1 - y0, depth_control == 0x8701, z > 0 ? 1.0f : 0.0f};
+    out = {pitch, x0, y0, x1 - x0, y1 - y0, depth_control != 0x8701,
+           depth_control != 0x76, z > 0 ? 1.0f : 0.0f};
     return true;
   }
 };

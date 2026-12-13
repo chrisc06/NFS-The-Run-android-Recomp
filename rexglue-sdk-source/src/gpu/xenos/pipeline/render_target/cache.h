@@ -488,16 +488,20 @@ class REX_GPU_XENOS_API RenderTargetCache : public rex::NonCopyable {
   RenderTarget* GetOrCreateRenderTarget(RenderTargetKey key);
 
 #if defined(__ANDROID__)
-  // Check all rows before committing any changes. A stencil-only clear must
-  // not discard a depth plane owned by a different image.
+  u32 EstimateClearDrawHeight(const Shader& vertex_shader) {
+    return draw_extent_estimator_.EstimateMaxY(true, vertex_shader);
+  }
+
+  // Check every row before updating ownership. A single-plane clear must
+  // preserve the other plane, which could reside in a different image.
   bool ClaimDepthClearTiles(RenderTargetKey key, u32 start, u32 width, u32 rows,
-                            bool stencil_only) {
+                            bool preserve_other_plane) {
     const u32 pitch = key.GetPitchTiles();
     if (width == pitch) {
       width *= rows;
       rows = 1;
     }
-    if (stencil_only) {
+    if (preserve_other_plane) {
       for (u32 i = 0; i < rows; ++i) {
         if (WouldOwnershipChangeRequireTransfers(key, start + i * pitch, width)) return false;
       }

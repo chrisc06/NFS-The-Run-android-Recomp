@@ -1279,7 +1279,8 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
 }
 
 #if defined(__ANDROID__)
-bool VulkanRenderTargetCache::TryDirectDepthClear(const float (&xyz)[9], u32 depth_control) {
+bool VulkanRenderTargetCache::TryDirectDepthClear(const float (&xyz)[9], u32 depth_control,
+                                                  const Shader* paired_color_vs) {
   const auto& settings = command_processor_.GetVulkanSettings();
   if (GetPath() != Path::kHostRenderTargets || settings.dynamic_rendering.Get() ||
       GetDrawResolutionScaleX() != 1 || GetDrawResolutionScaleY() != 1) return false;
@@ -1295,6 +1296,13 @@ bool VulkanRenderTargetCache::TryDirectDepthClear(const float (&xyz)[9], u32 dep
                               depth.depth_format == xenos::DepthRenderTargetFormat::kD24FS8,
                               clear)) {
     return false;
+  }
+  if (paired_color_vs) {
+    const auto color = regs.Get<xenos::reg::RB_COLOR_INFO>(
+        xenos::reg::RB_COLOR_INFO::kRTRegisterIndices[0]);
+    if (!clear.CanSplitColor(color.color_base, depth.depth_base,
+                             xenos::IsColorRenderTargetFormat64bpp(color.color_format),
+                             EstimateClearDrawHeight(*paired_color_vs))) return false;
   }
   RenderTargetKey key;
   key.base_tiles = depth.depth_base;
@@ -1312,8 +1320,8 @@ bool VulkanRenderTargetCache::TryDirectDepthClear(const float (&xyz)[9], u32 dep
   pass_key.msaa_samples = key.msaa_samples;
   pass_key.depth_and_color_used = 1;
   pass_key.depth_format = depth.depth_format;
-  pass_key.clear_on_load = !clear.stencil_only;
-  pass_key.clear_stencil_on_load = clear.stencil_only;
+  pass_key.clear_on_load = clear.clear_depth;
+  pass_key.clear_stencil_on_load = clear.clear_stencil;
   const VkRenderPass pass = GetHostRenderTargetsRenderPass(pass_key);
   if (!pass) return false;
   const RenderTarget* attachments[1 + xenos::kMaxColorRenderTargets] = {rt};
@@ -1321,7 +1329,9 @@ bool VulkanRenderTargetCache::TryDirectDepthClear(const float (&xyz)[9], u32 dep
   if (!fb || (clear.left + clear.width) * 80 > fb->host_extent.width ||
       (clear.top + clear.height) * 16 > fb->host_extent.height) return false;
   if (!ClaimDepthClearTiles(key, clear.top * clear.pitch + clear.left,
-                            clear.width, clear.height, clear.stencil_only)) return false;
+                            clear.width, clear.height, !(clear.clear_depth && clear.clear_stencil))) {
+    return false;
+  }
 
   VkPipelineStageFlags stage;
   VkAccessFlags access;
@@ -1342,11 +1352,14 @@ bool VulkanRenderTargetCache::TryDirectDepthClear(const float (&xyz)[9], u32 dep
       pass, fb, rt->GetViewDepthStencil(), true, &rect, &value);
   command_processor_.EndRenderPass();
   if (settings.profile_render_passes.Get()) {
-    static thread_local unsigned total = 0, stencil = 0;
-    stencil += clear.stencil_only;
+    static thread_local unsigned total = 0, stencil = 0, depth_only = 0, paired = 0;
+    paired += paired_color_vs != nullptr;
+    stencil += !clear.clear_depth;
+    depth_only += !clear.clear_stencil;
     if (++total == 1024) {
-      std::fprintf(stderr, "VK DIRECT_CLEAR total=%u stencil_only=%u\n", total, stencil);
-      total = stencil = 0;
+      std::fprintf(stderr, "VK DIRECT_CLEAR total=%u stencil_only=%u depth_only=%u paired=%u\n",
+                   total, stencil, depth_only, paired);
+      total = stencil = depth_only = paired = 0;
     }
   }
   return true;
@@ -1557,7 +1570,7 @@ VkRenderPass VulkanRenderTargetCache::GetHostRenderTargetsRenderPass(RenderPassK
     attachment.samples = samples;
     attachment.loadOp = key.clear_on_load ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
     attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    attachment.stencilLoadOp = (key.clear_on_load || key.clear_stencil_on_load)
+    attachment.stencilLoadOp = key.clear_stencil_on_load
                                    ? VK_ATTACHMENT_LOAD_OP_CLEAR
                                    : VK_ATTACHMENT_LOAD_OP_LOAD;
     attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -5167,6 +5180,7 @@ void VulkanRenderTargetCache::PerformTransfersAndResolveClears(
           u64(rect.offset.y) + rect.extent.height <= limit.height) {
         auto clear_key = transfer_render_pass_key;
         clear_key.clear_on_load = 1;
+        clear_key.clear_stencil_on_load = dest_rt_key.is_depth;
         if (VkRenderPass pass = GetHostRenderTargetsRenderPass(clear_key)) {
           command_processor_.SubmitBarriersAndEnterRenderTargetCacheRenderPass(
               pass, transfer_framebuffer, transfer_dest_view, dest_rt_key.is_depth,

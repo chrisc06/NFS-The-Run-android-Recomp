@@ -111,7 +111,8 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
                u32& written_length_out);
 
 #if defined(__ANDROID__)
-  bool TryDirectDepthClear(const float (&xyz)[9], u32 depth_control);
+  bool TryDirectDepthClear(const float (&xyz)[9], u32 depth_control,
+                           const Shader* paired_color_vs);
 #endif
 
   bool Update(bool is_rasterization_done, xenos::reg::RB_DEPTHCONTROL normalized_depth_control,
