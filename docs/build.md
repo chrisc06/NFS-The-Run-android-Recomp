@@ -75,6 +75,8 @@ cmake --build --preset win-amd64-release --parallel 4
 
 [play.cmd](../pc/play.cmd) starts the Release build in a 1280 by 720 window with the Vulkan settings used for the lighting tests. You start with your own profile. The test saves and shader caches stay local.
 
+The PC launcher now waits for current 64 by 64 vegetation masks before the game places plants. Other small textures still use deferred copies. The trace reports matching copies as `VK TERRAIN maps`. To compare with the previous PC behavior, change `--gpu.vulkan.sync_terrain_masks=true` to `false` in the launch command. The wait can cost several milliseconds per frame on PC. Android can queue those same maps and wait only when the game reads them.
+
 ## Preparing pipelines as levels load
 
 Android records the Vulkan pipelines used in each numbered level. On a later launch it still translates known shader variants at startup. Pipelines used in the menus or in more than one level stay in the startup batch. When the game opens a level's main bundle, a background worker builds the pipelines seen only in that level. A draw can take a queued job or wait for that specific pipeline if compilation is already in progress.

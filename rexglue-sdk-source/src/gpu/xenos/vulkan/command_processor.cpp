@@ -75,6 +75,7 @@ struct FrameStats {
   long long export_us = 0, copy_us = 0, marker_wait_us = 0, gpu_us = 0;
   unsigned measured_batches = 0;
   unsigned index_draws = 0, index_binds = 0;
+  unsigned terrain_maps = 0;
   unsigned grouped_uploads = 0, overlapping_uploads = 0;
   unsigned delta_queued = 0;
   unsigned transfer_count = 0, transfer_queued = 0;
@@ -99,6 +100,9 @@ void ReportFrameStats() {
     std::fprintf(stderr, "VK EXPORT wait_us=%lld bytes=%lld allocations=%u snapshots=%u\n",
                  stats.export_wait_us, stats.export_bytes, stats.staging_allocations,
                  stats.snapshot_count);
+  }
+  if (stats.terrain_maps) {
+    std::fprintf(stderr, "VK TERRAIN maps=%u\n", stats.terrain_maps);
   }
   if (stats.index_draws) {
     std::fprintf(stderr, "VK INDEX draws=%u binds=%u reused=%u\n", stats.index_draws,
@@ -4931,7 +4935,6 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
   };
 
   bool is_scaled = texture_cache_->IsDrawResolutionScaled();
-#if defined(__ANDROID__)
   // Grass jobs consume this tile on the CPU. The next resolve at the same
   // address may already refer to a different patch of ground.
   if (!is_scaled && readback_mode == ReadbackResolveMode::kFast &&
@@ -4941,6 +4944,8 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
                            register_file_->Get<xenos::reg::RB_COPY_DEST_INFO>().value,
                            register_file_->Get<xenos::reg::RB_COPY_CONTROL>().value,
                            register_file_->Get<xenos::reg::RB_SURFACE_INFO>().value)) {
+    ++stats.terrain_maps;
+#if defined(__ANDROID__)
     if (GetVulkanSettings().queue_terrain_masks.Get() &&
         GetVulkanSettings().queue_transfer_exports.Get() && !(written_address & 4095)) {
       // The game samples these maps after the draw. Let unrelated draws run
@@ -4955,9 +4960,9 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
       if (!queued) FinishTerrainReadback(written_address);
       return queued;
     }
+#endif
     readback_mode = ReadbackResolveMode::kFull;
   }
-#endif
   u64 resolve_key = BuildReadbackResolveKey(written_address, written_length);
   ReadbackBuffer& readback = readback_buffers_[resolve_key];
   // Streaming reuses addresses between scenes. Don't publish an old image
