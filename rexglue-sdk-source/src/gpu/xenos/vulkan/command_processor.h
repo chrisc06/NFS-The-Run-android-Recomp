@@ -34,6 +34,7 @@
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
+#include "gpu/xenos/vulkan/dynamic_constants.h"
 #include "gpu/xenos/vulkan/geometry_pages.h"
 #include "gpu/xenos/vulkan/index_binding.h"
 #include "gpu/xenos/vulkan/vulkan_xenos_graphics_driver.h"
@@ -653,6 +654,18 @@ class VulkanCommandProcessor : public CommandProcessor {
   std::array<std::vector<VkDescriptorSet>,
              static_cast<size_t>(SingleTransientDescriptorLayout::kCount)>
       single_transient_descriptors_free_;
+  using ConstantCache = DynamicConstantCache<VkDescriptorBufferInfo, VkDescriptorSet,
+                                             SPIRVShaderTranslator::kConstantBufferCount>;
+  struct DynamicConstants {
+    static constexpr u32 kSetsPerPool = 512;
+    explicit DynamicConstants(const gpu::vulkan::VulkanDevice* device)
+        : allocator(device, &pool_size, 1, kSetsPerPool) {}
+    VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,
+                                  SPIRVShaderTranslator::kConstantBufferCount * kSetsPerPool};
+    gpu::vulkan::LinkedTypeDescriptorSetAllocator allocator;
+    ConstantCache cache;
+  };
+  std::unique_ptr<DynamicConstants> dynamic_constants_;
   /** Pairs of usage frame and set. */
   std::deque<std::pair<u64, VkDescriptorSet>> constants_transient_descriptors_used_;
   std::vector<VkDescriptorSet> constants_transient_descriptors_free_;
