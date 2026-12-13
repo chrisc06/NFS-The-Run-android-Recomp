@@ -92,6 +92,12 @@ The phone checks the records and merges compatible additions in memory. Keep the
 
 For a comparison, start the app from a stopped state. `--ez levelPreload false` restores the usual startup batch. The Android trace includes `VK SEED` counts and `VK LEVEL` lines for the learned index, queued work, successful builds and failures. The standalone [worker tests](../tests/level_warmup_test.cpp) can run without the game.
 
+### Checking CPU use on the Find X10
+
+The game polls a completion counter while the GPU works. The ARM64 build keeps the first 32 checks fast. If the counter stays unchanged, the worker sleeps briefly between checks. Progress resets the delay. The game still checks for completion and timeouts on every pass.
+
+For a comparison, cold-start with `--ez paceCounterWait false`. Use the same race and keep terrain synchronization enabled in both runs. Compare JobManager3 CPU time, frame times and thermal status after the phone has cooled. The delay is enabled by default only on the Find X10.
+
 ### Checking grass placement on Android
 
 The Find X10 waits for the current 64 by 64 terrain maps before the game places grass. The renderer used to return the previous contents of a reused buffer. That could put grass across both lanes. The fix keeps roadside vegetation enabled.

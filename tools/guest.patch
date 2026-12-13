@@ -1,20 +1,51 @@
 diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.111.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.111.cpp
 --- a/pc/generated/nfs_main/nfs_the_run_recomp.111.cpp
 +++ b/pc/generated/nfs_main/nfs_the_run_recomp.111.cpp
-@@ -1,3 +1,5 @@
+@@ -1,3 +1,9 @@
++#if defined(__ANDROID__)
++#include <cstdlib>
++#include <unistd.h>
++#endif
 +#include <atomic>
 +#include <cstdio>
  #include "nfs_the_run_funcs.111.h"
  
  DEFINE_REX_FUNC(sub_82CB4960) {
-@@ -28,6 +30,7 @@ DEFINE_REX_FUNC(sub_82CBDCFC) {
+@@ -28,6 +34,14 @@
  
  DEFINE_REX_FUNC(sub_82CBE000) {
  	REX_FUNC_PROLOGUE();
++#if defined(__ANDROID__)
++    static const bool pace_wait = [] {
++        const char* mode = std::getenv("NFS_PACE_COUNTER_WAIT");
++        return mode && mode[0] == '1';
++    }();
++    unsigned last_count = 0, unchanged = 0;
++#endif
 +	{ static std::atomic_uint count{0}; const auto n=count.fetch_add(1,std::memory_order_relaxed); if(n<8 || n%100000==0) std::fprintf(stderr,"LOAD 82CBE000 n=%u lr=%08X args=%08X,%08X,%08X,%08X\n",n,static_cast<unsigned>(ctx.lr),ctx.r3.u32,ctx.r4.u32,ctx.r5.u32,ctx.r6.u32); }
  	u32 ea{};
  	// mflr r12
  	ctx.r12.u64 = ctx.lr;
+@@ -150,6 +164,19 @@
+ 	// cmplw cr6,r9,r11
+ 	ctx.cr6.Compare<u32>(ctx.r9.u32, ctx.r11.u32, ctx.xer);
+ 	// blt cr6,0x82cbe0b8
++#if defined(__ANDROID__)
++    // The guest delay hints in this poll loop compile away on ARM64.
++    // Back off only on a stalled counter. Keep the guest timeout and exit checks.
++    if (pace_wait && ctx.cr6.lt) {
++        const unsigned count = ctx.r10.u32 - ctx.r11.u32;
++        if (count != last_count) {
++            last_count = count;
++            unchanged = 0;
++        } else if (++unchanged >= 32) {
++            usleep(unchanged < 40 ? 60 : 160);
++        }
++    }
++#endif
+ 	if (ctx.cr6.lt) goto loc_82CBE0B8;
+ loc_82CBE0E4:
+ 	// addi r3,r1,80
 diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.145.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.145.cpp
 --- a/pc/generated/nfs_main/nfs_the_run_recomp.145.cpp
 +++ b/pc/generated/nfs_main/nfs_the_run_recomp.145.cpp
