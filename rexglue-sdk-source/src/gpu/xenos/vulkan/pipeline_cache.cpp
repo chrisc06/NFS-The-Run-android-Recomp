@@ -58,6 +58,7 @@
 #include "gpu/xenos/vulkan/pipeline_cache.h"
 #if defined(__ANDROID__)
 #include "gpu/xenos/vulkan/android_hud.h"
+#include "gpu/xenos/vulkan/scene_rate.h"
 #endif
 #include "gpu/xenos/vulkan/shader.h"
 #include "gpu/xenos/vulkan/tessellation_glsl.h"
@@ -1166,7 +1167,8 @@ bool VulkanPipelineCache::IsCreatingPipelines() const {
 
 void VulkanPipelineCache::GetPipelineAndLayoutByHandle(
     void* handle, VkPipeline& pipeline_out, const IPipelineLayoutProvider*& pipeline_layout_out,
-    bool* is_placeholder_out) const {
+    bool* is_placeholder_out, unsigned* scene_rate_out) const {
+  if (scene_rate_out) *scene_rate_out = 0;
   if (!handle) {
     pipeline_out = VK_NULL_HANDLE;
     pipeline_layout_out = nullptr;
@@ -1176,10 +1178,15 @@ void VulkanPipelineCache::GetPipelineAndLayoutByHandle(
     return;
   }
   const auto* pipeline = reinterpret_cast<const Pipeline*>(handle);
+  // Check before loading the handle. A worker may replace a static placeholder
+  // with a dynamic pipeline between reads. Skip that draw if it was in flight.
+  const bool placeholder = pipeline->is_placeholder.load(std::memory_order_acquire);
   pipeline_out = pipeline->pipeline.load(std::memory_order_acquire);
+  if (scene_rate_out && !placeholder)
+    *scene_rate_out = pipeline->scene_rate.load(std::memory_order_relaxed);
   pipeline_layout_out = pipeline->pipeline_layout.load(std::memory_order_acquire);
   if (is_placeholder_out) {
-    *is_placeholder_out = pipeline->is_placeholder.load(std::memory_order_acquire);
+    *is_placeholder_out = placeholder;
   }
 }
 
@@ -3211,7 +3218,7 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
     color_blend_state.pAttachments = color_blend_attachments;
   }
 
-  std::array<VkDynamicState, 7> dynamic_states;
+  std::array<VkDynamicState, 8> dynamic_states;
   VkPipelineDynamicStateCreateInfo dynamic_state;
   dynamic_state.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
   dynamic_state.pNext = nullptr;
@@ -3292,6 +3299,15 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
                       depth_stencil_state.depthCompareOp != VK_COMPARE_OP_ALWAYS &&
                       (description.render_pass_key.depth_and_color_used & 0x1E) &&
                       !creation_arguments.pixel_shader->GetShader().GetMemExportEMWritten();
+  unsigned scene_rate = 0;
+  if (coarse && props.set_scene_rate) {
+    dynamic_states[dynamic_state.dynamicStateCount++] = VK_DYNAMIC_STATE_FRAGMENT_SHADING_RATE_KHR;
+    scene_rate = scene_rate::Dynamic;
+    if (props.mali_2x1_samples & multisample_state.rasterizationSamples)
+      scene_rate |= scene_rate::Half;
+    if (props.mali_2x4_samples & multisample_state.rasterizationSamples)
+      scene_rate |= scene_rate::Eighth;
+  }
   VkPipelineFragmentShadingRateStateCreateInfoKHR rate_info{};
   if (coarse || terrain_export) {
     rate_info.sType = VK_STRUCTURE_TYPE_PIPELINE_FRAGMENT_SHADING_RATE_STATE_CREATE_INFO_KHR;
@@ -3333,10 +3349,14 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
 #if defined(__ANDROID__)
   if (pipeline_create_info.pNext == &rate_info) {
     if (create_result != VK_SUCCESS && create_result != VK_ERROR_DEVICE_LOST) {
+      if (scene_rate) {
+        --dynamic_state.dynamicStateCount;
+        scene_rate = 0;
+      }
       pipeline_create_info.pNext = rate_info.pNext;
       create_result = dfn.vkCreateGraphicsPipelines(device, driver_cache, 1,
                                                     &pipeline_create_info, nullptr, &pipeline);
-    } else if (coarse && create_result == VK_SUCCESS) {
+    } else if (coarse && !scene_rate && create_result == VK_SUCCESS) {
       static std::atomic_uint coarse_pipelines{0};
       unsigned n = coarse_pipelines.fetch_add(1, std::memory_order_relaxed) + 1;
       if (n == 1 || n % 100 == 0) REXGPU_INFO("Mali 2x2 graphics pipelines {}", n);
@@ -3368,6 +3388,7 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
   bool was_placeholder =
       creation_arguments.pipeline->second.is_placeholder.load(std::memory_order_acquire);
 #if defined(__ANDROID__)
+  creation_arguments.pipeline->second.scene_rate.store(scene_rate, std::memory_order_relaxed);
   // A background preload has no placeholder. Publish its layout before the
   // handle so the first acquiring draw cannot observe an incomplete pair.
   if (!was_placeholder) {

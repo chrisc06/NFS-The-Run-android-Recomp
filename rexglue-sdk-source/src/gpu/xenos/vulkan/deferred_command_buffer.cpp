@@ -16,6 +16,9 @@
 #include <rex/assert.h>
 #include <rex/platform/perf.h>
 #include "gpu/xenos/vulkan/command_processor.h"
+#if defined(__ANDROID__)
+#include <cstdio>
+#endif
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
 #include "gpu/xenos/vulkan/terrain_texture_batch.h"
 #include <rex/math.h>
@@ -162,6 +165,21 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer, PassTrace* t
       case Command::kVkBindPipeline: {
         auto& args = *reinterpret_cast<const ArgsVkBindPipeline*>(stream);
         dfn.vkCmdBindPipeline(command_buffer, args.pipeline_bind_point, args.pipeline);
+#if defined(__ANDROID__)
+        if (args.scene_rate) {
+          const unsigned level = scene_rate_.Latch(command_processor_.GetCurrentFrame());
+          const auto extent = scene_rate::Geometry(level, args.scene_rate);
+          const VkExtent2D size{extent.width, extent.height};
+          constexpr VkFragmentShadingRateCombinerOpKHR keep[] = {
+              VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR,
+              VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR};
+          command_processor_.GetVulkanDevice()->GetProperties().set_scene_rate(command_buffer, &size, keep);
+          if (last_rate_ != level) {
+            std::fprintf(stderr, "VK SCENE level=%u geometry=%ux%u\n", level, size.width, size.height);
+            last_rate_ = level;
+          }
+        }
+#endif
       } break;
 
       case Command::kVkBindVertexBuffers: {

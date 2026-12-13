@@ -10,10 +10,17 @@ public final class RunActivity extends SDLActivity {
     private Pad pad;
 
     private static native long rendererStats();
+    private static native void thermalScene(int status, long nowMs);
+    private boolean adaptiveScene() {
+        return getIntent().getBooleanExtra("thermalScene", "CPH2911".equals(android.os.Build.MODEL)
+                && "OP6659L1".equals(android.os.Build.DEVICE));
+    }
 
     // Poll a pair of renderer counters. Never copy a frame or read a log for this overlay.
     private final class RenderHud extends View implements Runnable {
         private final Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final android.os.PowerManager thermal = adaptiveScene()
+                ? getSystemService(android.os.PowerManager.class) : null;
         private final float unit;
         private long sampleTime, shaderUntil;
         private int lastFrames, lastShaders, fps = -1;
@@ -61,6 +68,9 @@ public final class RunActivity extends SDLActivity {
                         rate = Integer.toString(fps);
                         redraw = true;
                     }
+                }
+                if (thermal != null) {
+                    thermalScene(thermal.getCurrentThermalStatus(), now);
                 }
                 sampleTime = now;
                 lastFrames = frames;
@@ -319,6 +329,7 @@ public final class RunActivity extends SDLActivity {
             android.system.Os.setenv("NFS_ENGINE_STATIC_ENV",
                     getIntent().getBooleanExtra("staticEnv", testedDevice) ? "1" : "0", true);
             android.system.Os.setenv("NFS_ENGINE_SHADOW_SIZE", smallShadows ? "512" : "", true);
+            android.system.Os.setenv("NFS_THERMAL_SCENE", adaptiveScene() ? "1" : "0", true);
             android.system.Os.setenv("NFS_ENGINE_SMALL_WORLD", smallWorld ? "1" : "0", true);
             if (smallShadows || smallWorld || getIntent().getBooleanExtra("engineTrace", false))
                 android.system.Os.setenv("NFS_ENGINE_TRACE", "1", true);

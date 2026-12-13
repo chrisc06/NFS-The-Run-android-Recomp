@@ -11,6 +11,10 @@
 
 #pragma once
 
+#if defined(__ANDROID__)
+#include "gpu/xenos/vulkan/scene_rate.h"
+#endif
+
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -126,10 +130,12 @@ class DeferredCommandBuffer {
     args.index_type = index_type;
   }
 
-  void CmdVkBindPipeline(VkPipelineBindPoint pipeline_bind_point, VkPipeline pipeline) {
+  void CmdVkBindPipeline(VkPipelineBindPoint pipeline_bind_point, VkPipeline pipeline,
+                         unsigned scene_rate = 0) {
     auto& args = *reinterpret_cast<ArgsVkBindPipeline*>(
         WriteCommand(Command::kVkBindPipeline, sizeof(ArgsVkBindPipeline)));
     args.pipeline_bind_point = pipeline_bind_point;
+    args.scene_rate = scene_rate;
     args.pipeline = pipeline;
   }
 
@@ -477,6 +483,7 @@ class DeferredCommandBuffer {
 
   struct ArgsVkBindPipeline {
     VkPipelineBindPoint pipeline_bind_point;
+    unsigned scene_rate;
     VkPipeline pipeline;
   };
 
@@ -616,6 +623,10 @@ class DeferredCommandBuffer {
 
   void* WriteCommand(Command command, size_t arguments_size_bytes);
 
+#if defined(__ANDROID__)
+  scene_rate::FrameRate scene_rate_;
+  unsigned last_rate_ = UINT32_MAX;
+#endif
   const VulkanCommandProcessor& command_processor_;
 
   /** uintmax_t elements give uint64_t and pointer alignment to all structures. */

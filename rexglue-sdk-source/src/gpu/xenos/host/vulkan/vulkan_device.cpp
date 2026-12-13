@@ -10,6 +10,7 @@
  */
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <unordered_map>
@@ -357,6 +358,10 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
           entry.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_KHR;
         if (get_rates(physical_device, &count, rates.data()) == VK_SUCCESS) {
           for (const auto& entry : rates) {
+            if (entry.fragmentSize.width == 2 && entry.fragmentSize.height == 4)
+              device->properties_.mali_2x4_samples = entry.sampleCounts;
+            if (entry.fragmentSize.width == 2 && entry.fragmentSize.height == 1)
+              device->properties_.mali_2x1_samples = entry.sampleCounts;
             if (entry.fragmentSize.width == 2 && entry.fragmentSize.height == 2) {
               device->properties_.mali_2x2_samples = entry.sampleCounts;
               rate.enabled.pipelineFragmentShadingRate = VK_TRUE;
@@ -720,6 +725,15 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
                vk::to_string(static_cast<vk::Result>(device_create_result)));
   }
 
+#if defined(__ANDROID__)
+  if (device->properties_.mali_2x2_samples) {
+    const char* dynamic = std::getenv("NFS_THERMAL_SCENE");
+    if (dynamic && dynamic[0] == '1') {
+      device->properties_.set_scene_rate = reinterpret_cast<PFN_vkCmdSetFragmentShadingRateKHR>(
+          ifn.vkGetDeviceProcAddr(device->device_, "vkCmdSetFragmentShadingRateKHR"));
+    }
+  }
+#endif
   bool functions_loaded = true;
 
   Functions& dfn = device->functions_;

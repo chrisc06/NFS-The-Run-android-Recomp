@@ -115,6 +115,9 @@ class VulkanDevice : public rex::NonCopyable {
     bool vertexPipelineStoresAndAtomics = false;
 #if defined(__ANDROID__)
     VkSampleCountFlags mali_2x2_samples = 0;
+    VkSampleCountFlags mali_2x1_samples = 0;
+    VkSampleCountFlags mali_2x4_samples = 0;
+    PFN_vkCmdSetFragmentShadingRateKHR set_scene_rate = nullptr;
 #endif
     bool fragmentStoresAndAtomics = false;
     bool textureCompressionASTC_LDR = false;

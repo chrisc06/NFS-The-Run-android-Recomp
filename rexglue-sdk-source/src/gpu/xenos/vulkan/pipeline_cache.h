@@ -109,7 +109,8 @@ class VulkanPipelineCache {
   bool IsCreatingPipelines() const;
   void GetPipelineAndLayoutByHandle(void* handle, VkPipeline& pipeline_out,
                                     const IPipelineLayoutProvider*& pipeline_layout_out,
-                                    bool* is_placeholder_out = nullptr) const;
+                                    bool* is_placeholder_out = nullptr,
+                                    unsigned* scene_rate_out = nullptr) const;
 
  private:
   REX_PACKED_STRUCT(ShaderStoredHeader, {
@@ -254,17 +255,21 @@ class VulkanPipelineCache {
     // Command-processor thread only. Avoid hashing every draw.
     mutable u32 last_level = UINT32_MAX;
 #endif
+    // Zero for fixed pipelines, otherwise a mask of scene_rate::Capability.
+    std::atomic<unsigned> scene_rate{0};
     Pipeline() = default;
     Pipeline(const IPipelineLayoutProvider* pipeline_layout_provider)
         : pipeline_layout(pipeline_layout_provider) {}
     Pipeline(const Pipeline& other)
         : pipeline(other.pipeline.load(std::memory_order_acquire)),
           pipeline_layout(other.pipeline_layout.load(std::memory_order_acquire)),
-          is_placeholder(other.is_placeholder.load(std::memory_order_acquire)) {}
+          is_placeholder(other.is_placeholder.load(std::memory_order_acquire)),
+          scene_rate(other.scene_rate.load(std::memory_order_acquire)) {}
     Pipeline& operator=(const Pipeline& other) {
       if (this == &other) {
         return *this;
       }
+      scene_rate.store(other.scene_rate.load(std::memory_order_acquire), std::memory_order_release);
       pipeline.store(other.pipeline.load(std::memory_order_acquire), std::memory_order_release);
       pipeline_layout.store(other.pipeline_layout.load(std::memory_order_acquire),
                             std::memory_order_release);

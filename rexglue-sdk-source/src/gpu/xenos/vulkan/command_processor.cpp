@@ -55,6 +55,7 @@
 #include "gpu/xenos/vulkan/pipeline_cache.h"
 #if defined(__ANDROID__)
 #include "gpu/xenos/vulkan/android_hud.h"
+#include "gpu/xenos/vulkan/scene_rate.h"
 #include <jni.h>
 #endif
 #include "gpu/xenos/vulkan/render_target_cache.h"
@@ -77,6 +78,14 @@
 static_assert(GLSLANG_VERSION_MAJOR == 11);
 
 #if defined(__ANDROID__)
+extern "C" JNIEXPORT void JNICALL Java_local_nfs_run_RunActivity_thermalScene(
+    JNIEnv*, jclass, jint status, jlong now_ms) {
+  // Called on the Android UI thread only.
+  static rex::gpu::vulkan::scene_rate::Controller controller;
+  rex::gpu::vulkan::scene_rate::requested.store(controller.Update(status, now_ms),
+                                                std::memory_order_relaxed);
+}
+
 extern "C" JNIEXPORT jlong JNICALL Java_local_nfs_run_RunActivity_rendererStats(JNIEnv*, jclass) {
   return static_cast<jlong>(rex::gpu::vulkan::hud::Snapshot());
 }
@@ -4276,9 +4285,10 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     return draw_fail("configure_pipeline");
   }
   bool pipeline_is_placeholder = false;
+  unsigned scene_rate = 0;
   // Reload the handle state to see async hot swaps completed since configuration.
   pipeline_cache_->GetPipelineAndLayoutByHandle(pipeline_handle, pipeline, pipeline_layout_provider,
-                                                &pipeline_is_placeholder);
+                                                &pipeline_is_placeholder, &scene_rate);
   if (GetXenosSettings().async_shader_compilation.Get() && pipeline_is_placeholder) {
     frame_used_async_placeholder_pipeline_ = true;
     return true;
@@ -4287,7 +4297,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     return draw_fail("pipeline_lookup");
   }
   if (current_guest_graphics_pipeline_ != pipeline) {
-    deferred_command_buffer_.CmdVkBindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+    deferred_command_buffer_.CmdVkBindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline, scene_rate);
     current_guest_graphics_pipeline_ = pipeline;
     current_external_graphics_pipeline_ = VK_NULL_HANDLE;
   }
