@@ -36,3 +36,21 @@ class ThermalReports(unittest.TestCase):
     def test_cached_only_is_unavailable(self):
         with self.assertRaises(ValueError):
             parse(DUMP.split("Current temperatures")[0])
+
+
+class CpuFrequencies(unittest.TestCase):
+    def test_per_policy_deltas(self):
+        before = tool["parse_states"]("@policy0\n1000 500\n2000 0\n@policy4\n3000 100")
+        after = tool["parse_states"]("@policy4\n3000 102\n@policy0\n2000 3\n1000 501")
+        self.assertEqual(tool["policy_averages"](before, after), {"policy0": 1750, "policy4": 3000})
+
+    def test_missing_and_invalid_intervals(self):
+        parse_states = tool["parse_states"]
+        self.assertEqual(parse_states(""), {})
+        before = parse_states("@policy0\n1000 10\n2000 20")
+        for data in ("", "1000 11", "1000 10\n2000 20", "1000 9\n2000 34",
+                     "1000 11\n2000 21\ninvalid", "1000 11\n2000 21\n1000 11"):
+            with self.subTest(data=data):
+                current = parse_states("@policy0\n" + data)
+                self.assertEqual(tool["policy_averages"](before, current), {"policy0": None})
+        self.assertEqual(tool["policy_averages"]({}, before), {"policy0": None})

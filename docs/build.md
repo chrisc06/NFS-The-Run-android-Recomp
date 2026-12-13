@@ -108,6 +108,8 @@ With `ANDROID_HOME` set, run `python android-game/thermal_report.py --serial SER
 
 The output keeps the overall status and live CPU, GPU, SoC, skin and battery entries separate when available. Android allows [vendor thermal readings](https://source.android.com/docs/core/power/thermal-mitigation) to represent mitigation thresholds. Treat the reported values as device telemetry. They cannot establish an exact physical temperature or clock speed.
 
+Add `--cpu-frequencies` to include `cpu_policy_khz`. The tool reads Linux `time_in_state` counters and averages the frequencies by time spent at each one. A single report takes an extra second. In watch mode the first reading is immediate. Its averages are `null` until the next sample. Unavailable or reset counters also produce `null`, and devices without CPU policies return an empty object. These averages cover the whole CPU cluster, including idle time and other apps. A lower average alone cannot prove thermal throttling.
+
 ### Checking grass placement on Android
 
 The Find X10 queues the four 64 by 64 terrain maps that control grass placement. The game used to read the previous contents of a reused buffer, which could put grass across both lanes. The CPU waits for a pending copy when it samples either the density map that controls placement or the second map that controls plant size. Roadside vegetation stays enabled.
