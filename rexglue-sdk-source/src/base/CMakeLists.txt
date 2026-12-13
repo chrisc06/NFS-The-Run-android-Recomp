@@ -19,6 +19,7 @@ target_sources(
           host_alloc.cpp
           key_chord.cpp
           level_signal.cpp
+          terrain_readback.cpp
           library_name.cpp
           lock_order.cpp
           log_file.cpp

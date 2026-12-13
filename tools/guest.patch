@@ -1037,3 +1037,29 @@ diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.245.cpp b/pc/generated/nfs
 +#endif
  	// cmplwi r11,0
  	ctx.cr0.Compare<u32>(ctx.r11.u32, 0, ctx.xer);
+diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.47.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.47.cpp
+--- a/pc/generated/nfs_main/nfs_the_run_recomp.47.cpp
++++ b/pc/generated/nfs_main/nfs_the_run_recomp.47.cpp
+@@ -1,4 +1,7 @@
+ #include "nfs_the_run_funcs.47.h"
++#if defined(__ANDROID__)
++#include <rex/terrain_readback.h>
++#endif
+ 
+ DEFINE_REX_FUNC(sub_82CB1A18) {
+ 	REX_FUNC_PROLOGUE();
+@@ -12492,7 +12495,14 @@
+ 	// add r11,r29,r8
+ 	ctx.r11.u64 = ctx.r29.u64 + ctx.r8.u64;
+ 	// lbzx r11,r11,r5
++#if defined(__ANDROID__)
++    // r8 is the map base. The tiled byte address also includes the channel.
++    ctx.r11.u64 = rex::ReadTerrainByte(
++        ctx.r8.u32,
++        REX_RAW_ADDR(ctx.r11.u32 + ctx.r5.u32));
++#else
+ 	ctx.r11.u64 = REX_LOAD_U8(ctx.r11.u32 + ctx.r5.u32);
++#endif
+ 	// std r11,240(r1)
+ 	REX_STACK_STORE_U64(ctx.r1.u32 + 240, ctx.r11.u64);
+ 	// lfd f10,240(r1)

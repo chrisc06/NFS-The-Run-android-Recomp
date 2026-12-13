@@ -10,6 +10,7 @@
  */
 
 #if defined(__ANDROID__)
+#include <rex/terrain_readback.h>
 #include "gpu/xenos/host/vulkan/vulkan_instance.h"
 #endif
 #include <algorithm>
@@ -1851,6 +1852,8 @@ void VulkanCommandProcessor::RunMarkerWorker() {
     }
     lock.lock();
 #if defined(__ANDROID__)
+    // Also release readers on device loss or failed invalidation.
+    if (job.terrain_map) FinishTerrainReadback(job.address);
     if (job.transfer_id) {
       if (!published || job.transfer_id != transfers_completed_ + 1) {
         REXGPU_ERROR("Vulkan transfer readback failed or out of order at {}", job.transfer_id);
@@ -4498,7 +4501,8 @@ bool VulkanCommandProcessor::PrepareExportStaging(ExportSnapshot& slot, VkDevice
 
 bool VulkanCommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size,
                                                                ExportSnapshot* snapshot,
-                                                               ExportSnapshot* queued) {
+                                                               ExportSnapshot* queued,
+                                                               [[maybe_unused]] bool terrain_map) {
   if (!total_size || memexport_ranges_.empty()) {
     return true;
   }
@@ -4554,6 +4558,7 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size,
 #if defined(__ANDROID__)
       if (queued == &transfer_exports_[transfers_issued_ % transfer_exports_.size()]) {
         marker_jobs_.back().transfer_id = ++transfers_issued_;
+        marker_jobs_.back().terrain_map = terrain_map;
       }
 #endif
     }
@@ -4856,6 +4861,20 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
                            register_file_->Get<xenos::reg::RB_COPY_DEST_INFO>().value,
                            register_file_->Get<xenos::reg::RB_COPY_CONTROL>().value,
                            register_file_->Get<xenos::reg::RB_SURFACE_INFO>().value)) {
+    if (GetVulkanSettings().queue_terrain_masks.Get() &&
+        GetVulkanSettings().queue_transfer_exports.Get() && !(written_address & 4095)) {
+      // The game samples these maps after the draw. Let unrelated draws run
+      // while the FIFO copies this particular map back to guest memory.
+      auto& slot = transfer_exports_[transfers_issued_ % transfer_exports_.size()];
+      memexport_ranges_.clear();
+      memexport_ranges_.emplace_back(written_address >> 2, written_length);
+      BeginTerrainReadback(written_address);
+      const bool queued =
+          IssueDrawMemexportReadbackFullPath(written_length, nullptr, &slot, true);
+      memexport_ranges_.clear();
+      if (!queued) FinishTerrainReadback(written_address);
+      return queued;
+    }
     readback_mode = ReadbackResolveMode::kFull;
   }
 #endif

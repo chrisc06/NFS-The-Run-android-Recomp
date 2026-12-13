@@ -34,7 +34,7 @@ Change the example path to your copy of the toolkit. The source ZIP and a normal
 
 The [optional Vulkan tests](../experiments/notes.md) are separate patches. Leave them unapplied for the normal build.
 
-The second command generates four modules in `pc/generated`. The [partition maps](../tools/partitions) keep functions in the same files across builds. The script then applies [the port's fixes](../tools/guest.patch) and verifies all 27 edited C++ files. The PC build runs that check again after code generation. If a file has unexpected edits, save your changes and move `pc/generated` aside before regenerating.
+The second command generates four modules in `pc/generated`. The [partition maps](../tools/partitions) keep functions in the same files across builds. The script then applies [the port's fixes](../tools/guest.patch) and verifies each edited C++ file. The PC build runs that check again after code generation. If a file has unexpected edits, save your changes and move `pc/generated` aside before regenerating.
 
 The last command checks the game data locally. On my copy it finds 141 files totaling about 8 GB. It only contacts a device when you supply `--install` and a serial.
 
@@ -100,9 +100,9 @@ For a comparison, cold-start with `--ez paceCounterWait false`. Use the same rac
 
 ### Checking grass placement on Android
 
-The Find X10 waits for the current 64 by 64 terrain maps before the game places grass. The renderer used to return the previous contents of a reused buffer. That could put grass across both lanes. The fix keeps roadside vegetation enabled.
+The Find X10 queues the four 64 by 64 terrain maps that control grass placement. The game used to read the previous contents of a reused buffer, which could put grass across both lanes. The CPU now waits only when it samples a map with a copy still in flight. Roadside vegetation stays enabled.
 
-To compare, launch from a cold start with `--ez syncTerrainMasks false`. Leave `hideScatteredMeshes` off in both runs. Check the centerline and shoulder at the start of Altamont Pass Rd. The other small Vulkan copies still use the usual deferred path. The extra waits can cost time while new terrain loads.
+For a comparison, cold-start with `--ez queueTerrainMasks false` to wait at each copy instead. Add `--ez batchGeometry false` to also turn off the Find X10's geometry batching. Keep `syncTerrainMasks` on and `hideScatteredMeshes` off. Check the centerline and shoulder at the start of Altamont Pass Rd. Disabling `syncTerrainMasks` can bring back the misplaced grass.
 
 ### Comparing depth clears on Android
 

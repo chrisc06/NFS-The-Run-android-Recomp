@@ -43,6 +43,8 @@ class VulkanSettings : public SettingOwner {
 #if defined(__ANDROID__)
   REX_SETTING(bool, sync_terrain_masks, false,
               "Return current vegetation masks to The Run before CPU placement", kRequiresRestart);
+  REX_SETTING(bool, queue_terrain_masks, false,
+              "Wait for vegetation maps at the CPU read instead of each GPU copy", kRequiresRestart);
   REX_SETTING(bool, queue_transfer_exports, false,
               "Read back the Android vertex copy fallback on the completion worker", kRequiresRestart);
   REX_SETTING(bool, direct_depth_clears, false,

@@ -479,7 +479,8 @@ class VulkanCommandProcessor : public CommandProcessor {
   bool PrepareExportStaging(ExportSnapshot& slot, VkDeviceSize bytes);
   void ReleaseExportStaging(ExportSnapshot& slot);
   bool IssueDrawMemexportReadbackFullPath(u32 total_size, ExportSnapshot* snapshot = nullptr,
-                                         ExportSnapshot* queued = nullptr);
+                                         ExportSnapshot* queued = nullptr,
+                                         bool terrain_map = false);
   bool IssueDrawMemexportReadbackFastPath(u32 total_size);
 
   void SplitPendingBarrier();
@@ -578,6 +579,7 @@ class VulkanCommandProcessor : public CommandProcessor {
     bool compare_snapshot = false;
 #if defined(__ANDROID__)
     u64 transfer_id = 0;
+    bool terrain_map = false;
 #endif
   };
   std::mutex marker_mutex_;
