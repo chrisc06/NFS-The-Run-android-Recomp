@@ -172,6 +172,10 @@ public final class RunActivity extends SDLActivity {
                     getIntent().getBooleanExtra("levelPreload", true) ? "1" : "0", true);
             android.system.Os.setenv("NFS_PACE_COUNTER_WAIT",
                     testedDevice && getIntent().getBooleanExtra("paceCounterWait", true) ? "1" : "0", true);
+            android.system.Os.setenv("NFS_PACE_WORKER_BARRIER",
+                    testedDevice && getIntent().getBooleanExtra("paceWorkerBarrier", true) ? "1" : "0", true);
+            android.system.Os.setenv("NFS_SKIP_GPU_TIMERS",
+                    testedDevice && getIntent().getBooleanExtra("skipGpuTimers", true) ? "1" : "0", true);
             android.system.Os.setenv("NFS_ENGINE_DIRECT_MOVES",
                     testedDevice && getIntent().getBooleanExtra("directMoves", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_HIDE_SCATTERED_MESHES",

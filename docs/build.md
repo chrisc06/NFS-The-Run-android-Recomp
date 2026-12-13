@@ -98,6 +98,10 @@ The game polls a completion counter while the GPU works. The ARM64 build keeps t
 
 For a comparison, cold-start with `--ez paceCounterWait false`. Use the same race and keep terrain synchronization enabled in both runs. Compare JobManager3 CPU time, frame times and thermal status after the phone has cooled. The delay is enabled by default only on the Find X10.
 
+A second wait at `82FB05DC` checks how many workers have finished. On the Find X10 it sleeps for 25 microseconds after 128 unchanged polls. Cold-start with `--ez paceWorkerBarrier false` to test the original loop. This switch is independent of `paceCounterWait`.
+
+The Find X10 skips GPU timestamps during normal play. Frame counts still appear in `VK FRAME`. For GPU timings, cold-start with `--ez skipGpuTimers false` or enable `--ez profilePasses true`. A zero in `VK TIMING batches` means the interval has no GPU measurements.
+
 ### Checking grass placement on Android
 
 The Find X10 queues the four 64 by 64 terrain maps that control grass placement. The game used to read the previous contents of a reused buffer, which could put grass across both lanes. The CPU now waits only when it samples a map with a copy still in flight. Roadside vegetation stays enabled.

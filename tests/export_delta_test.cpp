@@ -33,7 +33,32 @@ static bool Check(uint32_t bytes, uint32_t step) {
   return cpu == expected && changed == count;
 }
 
+// Exercise every pattern within one 64-byte line, including split writes
+// around CPU-owned words. Run this test on Android ARM64 for the NEON path.
+static bool CheckLineMasks() {
+  uint8_t staging[128] = {};
+  uint8_t cpu[64];
+  for (uint32_t mask = 0; mask < 65536; ++mask) {
+    std::fill_n(cpu, 64, 0xBB);
+    unsigned expected = 0;
+    for (unsigned word = 0; word < 16; ++word) {
+      const bool changed = (mask >> word) & 1;
+      staging[word * 4 + word % 4] = changed ? 0xA5 : 0;
+      expected += changed;
+    }
+    if (MergeExportDelta(cpu, staging, 64) != expected) return false;
+    for (unsigned i = 0; i < 64; ++i) {
+      if (cpu[i] != (((mask >> (i / 4)) & 1) ? staging[i] : 0xBB)) return false;
+    }
+  }
+  return true;
+}
+
 int main() {
+  if (!CheckLineMasks()) {
+    std::fputs("Export line mask mismatch\n", stderr);
+    return 1;
+  }
   for (uint32_t bytes : {0u, 4u, 60u, 64u, 68u, 128u, 1048576u}) {
     for (uint32_t step : {0u, 1u, 3u, 97u, 4096u}) {
       if (!Check(bytes, step)) {
@@ -42,5 +67,5 @@ int main() {
       }
     }
   }
-  std::puts("35 export snapshot merge tests passed");
+  std::puts("65536 line masks and 35 export snapshot merge tests passed");
 }

@@ -5707,7 +5707,10 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
           api.vkGetDeviceProcAddr(device, "vkCmdWriteTimestamp"));
       command_buffer.results = reinterpret_cast<PFN_vkGetQueryPoolResults>(
           api.vkGetDeviceProcAddr(device, "vkGetQueryPoolResults"));
-      if (bits && bits <= 64 && command_buffer.timestamp && command_buffer.results) {
+      const char* skip_timers = std::getenv("NFS_SKIP_GPU_TIMERS");
+      const bool time_batches = !skip_timers || *skip_timers != '1' ||
+                                GetVulkanSettings().profile_render_passes.Get();
+      if (time_batches && bits && bits <= 64 && command_buffer.timestamp && command_buffer.results) {
         VkPhysicalDeviceProperties props{};
         api.vkGetPhysicalDeviceProperties(physical, &props);
         command_buffer.period = props.limits.timestampPeriod;
