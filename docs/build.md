@@ -146,6 +146,14 @@ Add `--cpu-frequencies` to include `cpu_policy_khz`. The tool reads Linux `time_
 
 The Find X10 queues the four 64 by 64 terrain maps that control grass placement. The game used to read the previous contents of a reused buffer, which could put grass across both lanes. The CPU waits for a pending copy when it samples either the density map that controls placement or the second map that controls plant size. Roadside vegetation stays enabled.
 
+To check the copy ordering without installing the APK or starting a race, run the following from the repository root on Windows with the SDK and NDK set up as above.
+
+```powershell
+python tests/run_terrain_android.py --serial $serial android-game/out/TheRun-arm64-debug.apk
+```
+
+The [test](../tests/terrain_readback_android_test.cpp) links against the APK's own `librexbase.so`. Four readers check 8,388,608 bytes through three Xbox memory views while a second transfer is pending for each map. Expect zero mismatches. This checks the CPU side of the transfer. You still need a drive to check Vulkan output and plant positions.
+
 The terrain texture compressor also declares a 1 MiB stream. When the shader pair, rectangle, constants and lookup table match a 64 by 64 block tile, Vulkan copies two 32 KiB bands before and after the draw. Other layouts keep the full snapshot. The [comparison test](../tests/terrain_atlas_test.cpp) checks the merged result against the full stream, including unrelated CPU writes.
 
 For a comparison, cold-start with `--ez queueTerrainMasks false` to wait at each copy instead. Add `--ez batchGeometry false` to also turn off the Find X10's geometry batching. Keep `syncTerrainMasks` on and `hideScatteredMeshes` off. Check the centerline and shoulder at the start of Altamont Pass Rd. Disabling `syncTerrainMasks` can bring back the misplaced grass.
