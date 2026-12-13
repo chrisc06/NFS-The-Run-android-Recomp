@@ -95,6 +95,57 @@ diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.13.cpp b/pc/generated/nfs_
  loc_82D8D324:
  	// addi r9,r11,-32
  	ctx.r9.s64 = ctx.r11.s64 + -32;
+diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.137.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.137.cpp
+--- a/pc/generated/nfs_main/nfs_the_run_recomp.137.cpp
++++ b/pc/generated/nfs_main/nfs_the_run_recomp.137.cpp
+@@ -1,3 +1,7 @@
++#if defined(__ANDROID__) && defined(__aarch64__)
++#include "src/vector_compare.h"
++#endif
++#include "src/object_flags.h"
+ #include "nfs_the_run_funcs.137.h"
+ 
+ DEFINE_REX_FUNC(sub_82CB53A0) {
+@@ -636,7 +640,18 @@
+ 	ctx.r11.u64 = __builtin_rotateleft64(ctx.r11.u32 | (ctx.r11.u64 << 32), 0) & 0xFFFF8000;
+ 	ctx.cr0.Compare<i32>(ctx.r11.s32, 0, ctx.xer);
+ 	// beq 0x82d03910
++#if defined(__ANDROID__) && defined(__aarch64__)
++    if (ctx.cr0.eq) {
++      if (!nfs::visibility::AdvanceInactiveObjects(
++              ctx, [&](u32 address) { return REX_LOAD_U16(address); })) {
++        goto loc_82D03910;
++      }
++      ctx.r11.u64 = 0x8000;
++      ctx.cr0.Compare<i32>(ctx.r11.s32, 0, ctx.xer);
++    }
++#else
+ 	if (ctx.cr0.eq) goto loc_82D03910;
++#endif
+ 	// b 0x82d037e0
+ 	goto loc_82D037E0;
+ loc_82D037D8:
+@@ -700,6 +715,12 @@
+ 	simde_mm_store_ps(ctx.v10.f32, simde_mm_add_ps(simde_mm_mul_ps(simde_mm_load_ps(ctx.v9.f32), simde_mm_load_ps(ctx.v10.f32)), simde_mm_load_ps(ctx.v8.f32)));
+ 	// vmaddfp128 v12,v9,v123,v12
+ 	simde_mm_store_ps(ctx.v12.f32, simde_mm_add_ps(simde_mm_mul_ps(simde_mm_load_ps(ctx.v9.f32), simde_mm_load_ps(ctx.v123.f32)), simde_mm_load_ps(ctx.v12.f32)));
++#if defined(__ANDROID__) && defined(__aarch64__)
++    vst1q_u32(ctx.v9.u32, nfs::vectors::Greater(vld1q_f32(ctx.v10.f32), vld1q_f32(ctx.v6.f32)));
++    vst1q_u32(ctx.v8.u32, nfs::vectors::Greater(vld1q_f32(ctx.v12.f32), vld1q_f32(ctx.v5.f32)));
++    vst1q_u32(ctx.v12.u32, nfs::vectors::Greater(vld1q_f32(ctx.v12.f32), vld1q_f32(ctx.v7.f32)));
++    vst1q_u32(ctx.v10.u32, nfs::vectors::Greater(vld1q_f32(ctx.v10.f32), vld1q_f32(ctx.v7.f32)));
++#else
+ 	// vcmpgtfp v9,v10,v6
+ 	simde_mm_store_ps(ctx.v9.f32, simde_mm_cmpgt_ps(simde_mm_load_ps(ctx.v10.f32), simde_mm_load_ps(ctx.v6.f32)));
+ 	// vcmpgtfp v8,v12,v5
+@@ -708,6 +729,7 @@
+ 	simde_mm_store_ps(ctx.v12.f32, simde_mm_cmpgt_ps(simde_mm_load_ps(ctx.v12.f32), simde_mm_load_ps(ctx.v7.f32)));
+ 	// vcmpgtfp v10,v10,v7
+ 	simde_mm_store_ps(ctx.v10.f32, simde_mm_cmpgt_ps(simde_mm_load_ps(ctx.v10.f32), simde_mm_load_ps(ctx.v7.f32)));
++#endif
+ 	// vor v9,v9,v8
+ 	simde_mm_store_si128((simde__m128i*)ctx.v9.u8, simde_mm_or_si128(simde_mm_load_si128((simde__m128i*)ctx.v9.u8), simde_mm_load_si128((simde__m128i*)ctx.v8.u8)));
+ 	// vor v12,v10,v12
 diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.145.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.145.cpp
 --- a/pc/generated/nfs_main/nfs_the_run_recomp.145.cpp
 +++ b/pc/generated/nfs_main/nfs_the_run_recomp.145.cpp
