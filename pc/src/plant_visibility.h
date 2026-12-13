@@ -41,6 +41,28 @@ inline uint32x4_t CompareDistance(float32x4_t distance, float32x4_t limit, CR& c
   return mask;
 }
 
+// Pair adjacent projections so six four-lane dot products need five pairwise
+// adds. Keep the same (x+y)+(z+w) order and every guest register result.
+template <class Context>
+inline void ProjectPlanes(Context& ctx) {
+  const auto point = vld1q_f32(ctx.v8.f32);
+  const auto pair = [point](const auto& a, const auto& b) {
+    return vpaddq_f32(vmulq_f32(vld1q_f32(a.f32), point),
+                      vmulq_f32(vld1q_f32(b.f32), point));
+  };
+  const auto xy = pair(ctx.v7, ctx.v3);
+  const auto zw = pair(ctx.v2, ctx.v4);
+  const auto last = pair(ctx.v31, ctx.v1);
+  const auto first_four = vpaddq_f32(xy, zw);
+  const auto final_two = vpaddq_f32(last, last);
+  vst1q_f32(ctx.v7.f32, vdupq_laneq_f32(first_four, 0));
+  vst1q_f32(ctx.v3.f32, vdupq_laneq_f32(first_four, 1));
+  vst1q_f32(ctx.v2.f32, vdupq_laneq_f32(first_four, 2));
+  vst1q_f32(ctx.v4.f32, vdupq_laneq_f32(first_four, 3));
+  vst1q_f32(ctx.v31.f32, vdupq_laneq_f32(final_two, 0));
+  vst1q_f32(ctx.v8.f32, vdupq_laneq_f32(final_two, 1));
+}
+
 // 831C3D3C through 831C3D54. Preserve the intermediate register results
 // as well as the two bits tested by the visibility branch.
 template <class Context>

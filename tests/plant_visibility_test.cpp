@@ -13,7 +13,7 @@ union alignas(16) Vector {
 };
 
 struct Registers {
-  Vector v2, v3, v4, v6, v7, v8, v31;
+  Vector v1, v2, v3, v4, v6, v7, v8, v31;
 };
 
 static float Max(float a, float b) { return a > b ? a : b; }
@@ -66,7 +66,44 @@ static void CheckMasks() {
   }
 }
 
+// Match the original six separate dot products, including ties on a plane.
+static void CheckProjections() {
+  std::mt19937 rng(831);
+  for (int i = 0; i < 131072; ++i) {
+    Registers r{};
+    for (Vector* v : {&r.v1, &r.v2, &r.v3, &r.v4, &r.v6, &r.v7, &r.v8, &r.v31}) {
+      for (auto& x : v->u32) x = rng();
+    }
+    if (i < 32768) {
+      // One plane at the limit or one float either side. Use all six positions.
+      Vector* planes[] = {&r.v7, &r.v3, &r.v2, &r.v4, &r.v31, &r.v1};
+      for (auto* plane : planes) *plane = {};
+      r.v8 = {};
+      r.v8.f32[i % 4] = 1.0f;
+      planes[(i / 4) % 6]->u32[i % 4] = 0x3f800000u + (i % 3) - 1;
+      for (auto& x : r.v6.f32) x = 1.0f;
+    }
+    Registers expected = r;
+    const auto point = vld1q_f32(expected.v8.f32);
+    auto dot = [point](const Vector& v, Vector& dst) {
+      const auto product = vmulq_f32(vld1q_f32(v.f32), point);
+      vst1q_f32(dst.f32, vdupq_n_f32(vaddvq_f32(product)));
+    };
+    for (auto* v : {&expected.v7, &expected.v3, &expected.v2, &expected.v4, &expected.v31})
+      dot(*v, *v);
+    dot(expected.v1, expected.v8);
+    nfs::visibility::ProjectPlanes(r);
+    assert(std::memcmp(&expected, &r, sizeof(r)) == 0);
+    const auto result = nfs::visibility::CheckPlanes(r);
+    assert(result == nfs::visibility::CheckPlanes(expected));
+    if (i < 32768) assert(result == (i % 3 == 2 ? 2u : 0u));
+    assert(std::memcmp(&expected, &r, sizeof(r)) == 0);
+  }
+  std::puts("131072 six-plane projections passed");
+}
+
 int main() {
+  CheckProjections();
   CheckMasks();
   CheckPacked();
   constexpr std::uint32_t edges[] = {
@@ -74,7 +111,7 @@ int main() {
       0x7fc08000, 0xffc00110, 0x7f800001, 0x3f800000, 0xbf800000};
   std::mt19937 rng(914);
   for (int i = 0; i < 262144; ++i) {
-    Registers r;
+    Registers r{};
     for (Vector* v : {&r.v2, &r.v3, &r.v4, &r.v6, &r.v7, &r.v8, &r.v31}) {
       for (auto& x : v->u32) x = i < 65536 ? edges[rng() % 11] : rng();
     }
