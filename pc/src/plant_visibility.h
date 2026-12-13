@@ -30,10 +30,21 @@ using vectors::Greater;
 using vectors::GreaterEqual;
 using vectors::Max;
 
+// vcmpgtfp produces either all ones or zero per lane. CR6 only needs
+// all/none, so there is no need to build the four-bit SSE movemask.
+template <class CR>
+inline uint32x4_t CompareDistance(float32x4_t distance, float32x4_t limit, CR& cr) {
+  const auto mask = Greater(distance, limit);
+  cr.lt = vminvq_u32(mask) != 0;
+  cr.eq = vmaxvq_u32(mask) == 0;
+  cr.gt = cr.so = 0;
+  return mask;
+}
+
 // 831C3D3C through 831C3D54. Preserve the intermediate register results
 // as well as the two bits tested by the visibility branch.
 template <class Context>
-inline void CheckPlanes(Context& ctx) {
+inline uint32_t CheckPlanes(Context& ctx) {
   auto a = Max(vld1q_f32(ctx.v7.f32), vld1q_f32(ctx.v3.f32));
   auto b = Max(vld1q_f32(ctx.v2.f32), vld1q_f32(ctx.v4.f32));
   auto c = Max(vld1q_f32(ctx.v31.f32), vld1q_f32(ctx.v8.f32));
@@ -45,7 +56,10 @@ inline void CheckPlanes(Context& ctx) {
   auto low = vbicq_u32(vdupq_n_u32(1), GreaterEqual(value, vnegq_f32(limit)));
   vst1q_f32(ctx.v7.f32, ab);
   vst1q_f32(ctx.v4.f32, b);
-  vst1q_u32(ctx.v8.u32, vorrq_u32(high, low));
+  const auto result = vorrq_u32(high, low);
+  vst1q_u32(ctx.v8.u32, result);
+  // stvewx selects lane 3 at the aligned stack slot r1 + 112.
+  return vgetq_lane_u32(result, 3);
 }
 
 }  // namespace nfs::visibility

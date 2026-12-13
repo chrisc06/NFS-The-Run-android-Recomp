@@ -46,7 +46,28 @@ static void CheckPacked() {
   std::puts("65536 packed values in all lanes at 16 alignments passed");
 }
 
+struct Flags {
+  unsigned lt, gt, eq, so;
+};
+
+static void CheckMasks() {
+  for (unsigned bits = 0; bits < 16; ++bits) {
+    Vector distance{};
+    for (unsigned j = 0; j < 4; ++j) distance.f32[j] = (bits >> j) & 1;
+    Flags flags{2, 2, 2, 2};
+    const auto mask = nfs::visibility::CompareDistance(
+        vld1q_f32(distance.f32), vdupq_n_f32(0.5f), flags);
+    Vector result;
+    vst1q_u32(result.u32, mask);
+    for (unsigned j = 0; j < 4; ++j)
+      assert(result.u32[j] == ((bits & (1u << j)) ? ~0u : 0u));
+    assert(flags.lt == (bits == 15) && flags.eq == (bits == 0));
+    assert(flags.gt == 0 && flags.so == 0);
+  }
+}
+
 int main() {
+  CheckMasks();
   CheckPacked();
   constexpr std::uint32_t edges[] = {
       0, 0x80000000, 1, 0x80000001, 0x7f800000, 0xff800000,
@@ -71,7 +92,8 @@ int main() {
       expected.v7.f32[j] = Max(a, b);
       expected.v8.u32[j] = (value <= limit ? 0u : 2u) | (value >= -limit ? 0u : 1u);
     }
-    nfs::visibility::CheckPlanes(r);
+    const auto word = nfs::visibility::CheckPlanes(r);
+    assert(word == expected.v8.u32[3]);
     assert(std::memcmp(&expected, &r, sizeof(r)) == 0);
   }
   std::puts("262144 visibility checks passed");
