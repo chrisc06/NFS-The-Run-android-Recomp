@@ -158,6 +158,22 @@ diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.147.cpp b/pc/generated/nfs
  loc_82D51580:
  	// cmplwi cr6,r29,1024
  	ctx.cr6.Compare<u32>(ctx.r29.u32, 1024, ctx.xer);
+diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.148.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.148.cpp
+index 3237aae..7c1c432 100644
+--- a/pc/generated/nfs_main/nfs_the_run_recomp.148.cpp
++++ b/pc/generated/nfs_main/nfs_the_run_recomp.148.cpp
+@@ -1,2 +1,5 @@
+ #include "nfs_the_run_funcs.148.h"
++#if defined(__ANDROID__)
++#include "src/job_wait.h"
++#endif
+ 
+@@ -381,2 +384,5 @@
+ 	sub_82CDD148(ctx, base);
++#if defined(__ANDROID__)
++	nfs::AfterJobSearch(ctx.r29.u32, ctx.r31.u32 != 0);
++#endif
+ 	// addic r11,r31,-1
 diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.16.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.16.cpp
 --- a/pc/generated/nfs_main/nfs_the_run_recomp.16.cpp
 +++ b/pc/generated/nfs_main/nfs_the_run_recomp.16.cpp

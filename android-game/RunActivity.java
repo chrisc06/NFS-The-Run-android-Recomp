@@ -200,6 +200,8 @@ public final class RunActivity extends SDLActivity {
                     testedDevice && getIntent().getBooleanExtra("mixBlocks", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_JOB_SEARCH",
                     testedDevice && getIntent().getBooleanExtra("jobSearch", false) ? "1" : "0", true);
+            android.system.Os.setenv("NFS_PACE_EMPTY_JOBS",
+                    testedDevice && getIntent().getBooleanExtra("paceEmptyJobs", true) ? "1" : "0", true);
             android.system.Os.setenv("NFS_PACE_COUNTER_WAIT",
                     testedDevice && getIntent().getBooleanExtra("paceCounterWait", true) ? "1" : "0", true);
             android.system.Os.setenv("NFS_PACE_WORKER_BARRIER",

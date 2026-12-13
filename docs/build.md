@@ -102,6 +102,8 @@ For a comparison, cold-start with `--ez paceCounterWait false`. Use the same rac
 
 A second wait at `82FB05DC` checks how many workers have finished. On the Find X10 it sleeps for 25 microseconds after 128 unchanged polls. Cold-start with `--ez paceWorkerBarrier false` to test the original loop. This switch is independent of `paceCounterWait`.
 
+The Find X10 also pauses for 25 microseconds after 32 consecutive empty searches within 250 microseconds at `82CDD1A8`. Each search checks all three queues before it counts as empty. A successful search or a change of waiter resets the count. Cold-start with `--ez paceEmptyJobs false` to disable this pause alone. Compare Main XThread CPU time and displayed frame intervals on the same road. The [job wait test](../tests/job_wait_test.cpp) checks the timing and reset rules without a game dump.
+
 The Find X10 skips GPU timestamps during normal play. Frame counts still appear in `VK FRAME`. For GPU timings, cold-start with `--ez skipGpuTimers false` or enable `--ez profilePasses true`. A zero in `VK TIMING batches` means the interval has no GPU measurements. Run `python android-game/compare_frames.py trace.txt` to compare similar draw counts. It reports overall FPS from total swaps and elapsed time in each group, and shows `n/a` for missing GPU timings.
 
 To try the shorter job search on the Find X10, cold-start with `--ez jobSearch true`. The default is off. At `82DB9260` the game looks for work in a table of 256 slots followed by 16 blocks. The replacement reads the same pairs, checks their worker flags and compares priorities. It keeps the original search for other layouts. Job claiming, retrying and the delay after repeated misses are unchanged.
