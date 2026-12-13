@@ -1,7 +1,6 @@
 from pathlib import Path
 import re
 from statistics import median
-import sys
 
 
 def samples_by_draws(text):
@@ -67,6 +66,52 @@ def report(path):
               f"{group['submits'] / n:.2f}", f"{group['waits'] / n:.2f}")
 
 
+def present_intervals(text):
+    """Actual display intervals from one layer's SurfaceFlinger --latency dumps."""
+    # AOSP FrameTracker::dumpStats emits desired, actual and ready times (ns).
+    # Each poll repeats a bounded history. Never time the gap between polls.
+    intervals = set()
+    previous = None
+    for line in text.splitlines():
+        row = re.fullmatch(r"\s*-?\d+\s+(-?\d+)\s+-?\d+\s*", line)
+        if not row:
+            previous = None
+            continue
+        actual = int(row[1])
+        if not 0 < actual < 2**63 - 1:
+            previous = None
+            continue
+        if previous is not None and actual > previous:
+            intervals.add((previous, actual))
+        previous = actual
+    return sorted(b - a for a, b in intervals)
+
+
+def report_pacing(path):
+    intervals = present_intervals(Path(path).read_text(errors="replace"))
+    if not intervals:
+        print(path, "No consecutive display timestamps")
+        return
+    n = len(intervals)
+    # Nearest-rank percentiles. Use a little tolerance for nominal 33.33 ms frames.
+    p95 = intervals[(95 * n - 1) // 100]
+    p99 = intervals[(99 * n - 1) // 100]
+    slow = sum(ns > 34_000_000 for ns in intervals)
+    print(path, "intervals  sampled_s  sampled_fps  median_ms  p95_ms  p99_ms  over_34ms")
+    print(n, f"{sum(intervals) / 1e9:.2f}", f"{n * 1e9 / sum(intervals):.2f}",
+          f"{median(intervals) / 1e6:.2f}", f"{p95 / 1e6:.2f}", f"{p99 / 1e6:.2f}",
+          f"{slow}/{n}")
+
+
 if __name__ == "__main__":
-    for arg in sys.argv[1:]:
-        report(arg)
+    import argparse
+    parser = argparse.ArgumentParser(description="Compare Vulkan or display timing samples.")
+    parser.add_argument("--pacing", action="store_true",
+                        help="Read SurfaceFlinger --latency dumps for a single layer per file")
+    parser.add_argument("paths", nargs="+")
+    args = parser.parse_args()
+    for path in args.paths:
+        if args.pacing:
+            report_pacing(path)
+        else:
+            report(path)
