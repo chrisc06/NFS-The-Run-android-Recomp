@@ -1063,6 +1063,21 @@ diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.47.cpp b/pc/generated/nfs_
  	// std r11,240(r1)
  	REX_STACK_STORE_U64(ctx.r1.u32 + 240, ctx.r11.u64);
  	// lfd f10,240(r1)
+@@ -12805,7 +12815,14 @@
+ 	// lwz r4,1300(r1)
+ 	ctx.r4.u64 = REX_STACK_LOAD_U32(ctx.r1.u32 + 1300);
+ 	// lbzx r10,r10,r7
++#if defined(__ANDROID__)
++    // The size map is two slots past the density map. r10 already
++    // includes the tiled byte offset in r29, but the gate needs its base.
++    ctx.r10.u64 = rex::ReadTerrainByte(
++        ctx.r10.u32 - ctx.r29.u32, REX_RAW_ADDR(ctx.r10.u32 + ctx.r7.u32));
++#else
+ 	ctx.r10.u64 = REX_LOAD_U8(ctx.r10.u32 + ctx.r7.u32);
++#endif
+ 	// fadds f13,f13,f10
+ 	ctx.f13.f64 = f64(f32(ctx.f13.f64 + ctx.f10.f64));
+ 	// fadds f10,f8,f6
 diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.217.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.217.cpp
 --- a/pc/generated/nfs_main/nfs_the_run_recomp.217.cpp
 +++ b/pc/generated/nfs_main/nfs_the_run_recomp.217.cpp

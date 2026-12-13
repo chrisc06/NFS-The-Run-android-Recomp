@@ -40,6 +40,27 @@ int main() {
   assert(second.wait_for(2s) == std::future_status::ready);
   assert(first.get() == 12 && second.get() == 31);
 
+  // The density copy may finish before the corresponding size map. A
+  // placement decision must not release a reader of the previous size byte.
+  TerrainReadbackGate density, size;
+  std::uint8_t density_byte = 0, size_byte = 255;
+  density.Begin();
+  size.Begin();
+  density_byte = 1;
+  density.Finish();
+  std::promise<void> placed;
+  auto plant = std::async(std::launch::async, [&] {
+    if (!density.Read(&density_byte)) return std::uint8_t{0};
+    placed.set_value();
+    return size.Read(&size_byte);
+  });
+  assert(placed.get_future().wait_for(2s) == std::future_status::ready);
+  assert(plant.wait_for(10ms) == std::future_status::timeout);
+  size_byte = 48;
+  size.Finish();
+  assert(plant.wait_for(2s) == std::future_status::ready);
+  assert(plant.get() == 48);
+
   // A failed enqueue cancels the pending write without replacing the bytes.
   map.Begin();
   map.Finish();

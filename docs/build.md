@@ -100,11 +100,11 @@ For a comparison, cold-start with `--ez paceCounterWait false`. Use the same rac
 
 A second wait at `82FB05DC` checks how many workers have finished. On the Find X10 it sleeps for 25 microseconds after 128 unchanged polls. Cold-start with `--ez paceWorkerBarrier false` to test the original loop. This switch is independent of `paceCounterWait`.
 
-The Find X10 skips GPU timestamps during normal play. Frame counts still appear in `VK FRAME`. For GPU timings, cold-start with `--ez skipGpuTimers false` or enable `--ez profilePasses true`. A zero in `VK TIMING batches` means the interval has no GPU measurements.
+The Find X10 skips GPU timestamps during normal play. Frame counts still appear in `VK FRAME`. For GPU timings, cold-start with `--ez skipGpuTimers false` or enable `--ez profilePasses true`. A zero in `VK TIMING batches` means the interval has no GPU measurements. Run `python android-game/compare_frames.py trace.txt` to compare similar draw counts. It reports overall FPS from total swaps and elapsed time in each group, and shows `n/a` for missing GPU timings.
 
 ### Checking grass placement on Android
 
-The Find X10 queues the four 64 by 64 terrain maps that control grass placement. The game used to read the previous contents of a reused buffer, which could put grass across both lanes. The CPU now waits only when it samples a map with a copy still in flight. Roadside vegetation stays enabled.
+The Find X10 queues the four 64 by 64 terrain maps that control grass placement. The game used to read the previous contents of a reused buffer, which could put grass across both lanes. The CPU waits for a pending copy when it samples either the density map that controls placement or the second map that controls plant size. Roadside vegetation stays enabled.
 
 For a comparison, cold-start with `--ez queueTerrainMasks false` to wait at each copy instead. Add `--ez batchGeometry false` to also turn off the Find X10's geometry batching. Keep `syncTerrainMasks` on and `hideScatteredMeshes` off. Check the centerline and shoulder at the start of Altamont Pass Rd. Disabling `syncTerrainMasks` can bring back the misplaced grass.
 
