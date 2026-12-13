@@ -53,6 +53,10 @@
 #include "gpu/xenos/physical_memory.h"
 #include "gpu/xenos/host/present_policy.h"
 #include "gpu/xenos/vulkan/pipeline_cache.h"
+#if defined(__ANDROID__)
+#include "gpu/xenos/vulkan/android_hud.h"
+#include <jni.h>
+#endif
 #include "gpu/xenos/vulkan/render_target_cache.h"
 #include "gpu/xenos/vulkan/shader.h"
 #include "gpu/xenos/vulkan/shared_memory.h"
@@ -71,6 +75,12 @@
 #endif
 
 static_assert(GLSLANG_VERSION_MAJOR == 11);
+
+#if defined(__ANDROID__)
+extern "C" JNIEXPORT jlong JNICALL Java_local_nfs_run_RunActivity_rendererStats(JNIEnv*, jclass) {
+  return static_cast<jlong>(rex::gpu::vulkan::hud::Snapshot());
+}
+#endif
 
 namespace rex::gpu::vulkan {
 
@@ -3077,6 +3087,9 @@ void VulkanCommandProcessor::IssueSwap([[maybe_unused]] u32 frontbuffer_ptr, u32
         return true;
       });
 
+#if defined(__ANDROID__)
+  if (refreshed) hud::frames.fetch_add(1, std::memory_order_relaxed);
+#endif
   if (!refreshed) {
     static unsigned rejected = 0;
     if ((rejected++ % 30) == 0) std::fprintf(stderr, "VK REJECTED refresh=%u\n", rejected);

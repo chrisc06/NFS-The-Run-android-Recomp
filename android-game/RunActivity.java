@@ -9,6 +9,95 @@ public final class RunActivity extends SDLActivity {
     private static native void touchPad(int buttons,int x,int y,int brake,int gas);
     private Pad pad;
 
+    private static native long rendererStats();
+
+    // Poll a pair of renderer counters. Never copy a frame or read a log for this overlay.
+    private final class RenderHud extends View implements Runnable {
+        private final Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final float unit;
+        private long sampleTime, shaderUntil;
+        private int lastFrames, lastShaders, fps = -1;
+        private boolean loading;
+        private String rate = "–";
+
+        RenderHud() {
+            super(RunActivity.this);
+            android.util.DisplayMetrics metrics = getResources().getDisplayMetrics();
+            unit = Math.min(metrics.widthPixels, metrics.heightPixels) / 360f;
+            ink.setTextAlign(Paint.Align.CENTER);
+            ink.setTypeface(Typeface.DEFAULT_BOLD);
+            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+
+        @Override protected void onWindowVisibilityChanged(int visibility) {
+            super.onWindowVisibilityChanged(visibility);
+            removeCallbacks(this);
+            if (visibility == VISIBLE) {
+                sampleTime = shaderUntil = 0;
+                fps = -1;
+                rate = "–";
+                loading = false;
+                post(this);
+                invalidate();
+            }
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            removeCallbacks(this);
+            super.onDetachedFromWindow();
+        }
+
+        @Override public void run() {
+            if (!isAttachedToWindow() || getWindowVisibility() != VISIBLE) return;
+            long now = android.os.SystemClock.uptimeMillis();
+            long stats = rendererStats();
+            int frames = (int)stats, shaders = (int)(stats >>> 32);
+            boolean redraw = false;
+            if (sampleTime == 0 || now - sampleTime >= 1000) {
+                if (sampleTime != 0) {
+                    int next = Math.round((frames - lastFrames) * 1000f / (now - sampleTime));
+                    if (next != fps) {
+                        fps = next;
+                        rate = Integer.toString(fps);
+                        redraw = true;
+                    }
+                }
+                sampleTime = now;
+                lastFrames = frames;
+            }
+            if ((shaders & 0xffff) != 0 || shaders != lastShaders) shaderUntil = now + 900;
+            lastShaders = shaders;
+            boolean busy = now < shaderUntil;
+            if (loading != busy) {
+                loading = busy;
+                redraw = true;
+            }
+            if (redraw) invalidate();
+            postDelayed(this, 200);
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            canvas.scale(unit, unit);
+            ink.setColor(0xd911161d);
+            canvas.drawRoundRect(0, 0, 56, loading ? 51 : 23, 6, 6, ink);
+            ink.setColor(Color.WHITE);
+            ink.setTextSize(14);
+            canvas.drawText(rate, 17, 16, ink);
+            ink.setColor(0xffffb053);
+            ink.setTextSize(9);
+            canvas.drawText("FPS", 42, 15, ink);
+            if (loading) {
+                ink.setColor(0x40ffffff);
+                canvas.drawRect(6, 22, 50, 22.5f, ink);
+                ink.setColor(0xffffb053);
+                canvas.drawText("Loading", 28, 34, ink);
+                canvas.drawText("shaders…", 28, 45, ink);
+            }
+        }
+    }
+
+
+
     // Inspect only the SDL game surface. No system or touch overlay pixels are read.
     static final class Prompt {
         static final int BOTH=65536|131072, BLUE=16384, RED=8192, GREEN=4096, GOLD=32768;
@@ -152,7 +241,7 @@ public final class RunActivity extends SDLActivity {
     @Override public void setOrientationBis(int w, int h, boolean resizable, String hint) {
         setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
     }
-    @Override protected String[] getLibraries() { return new String[]{"SDL3","rexhid","main"}; }
+    @Override protected String[] getLibraries() { return new String[]{"SDL3","rexhid","rexgpu-xenos-vulkan","main"}; }
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         if(mLayout==null) return;
@@ -170,6 +259,11 @@ public final class RunActivity extends SDLActivity {
                 android.util.Log.w("RunPower","Sustained performance request failed", e);
             }
         }
+        RenderHud hud = new RenderHud();
+        android.widget.RelativeLayout.LayoutParams bounds = new android.widget.RelativeLayout.LayoutParams(
+                (int)Math.ceil(56 * hud.unit), (int)Math.ceil(51 * hud.unit));
+        bounds.leftMargin = bounds.topMargin = Math.round(7 * hud.unit);
+        mLayout.addView(hud, bounds);
         pad=new Pad();
         mLayout.addView(pad,new ViewGroup.LayoutParams(-1,-1));
         pad.reset();

@@ -56,6 +56,9 @@
 #include <rex/xenos/register.h>
 #include "gpu/xenos/vulkan/command_processor.h"
 #include "gpu/xenos/vulkan/pipeline_cache.h"
+#if defined(__ANDROID__)
+#include "gpu/xenos/vulkan/android_hud.h"
+#endif
 #include "gpu/xenos/vulkan/shader.h"
 #include "gpu/xenos/vulkan/tessellation_glsl.h"
 #include <rex/xenos/format.h>
@@ -210,6 +213,9 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
     startup_loading_ = false;
   }
 
+#if defined(__ANDROID__)
+  hud::ShaderWork shader_work;
+#endif
   auto shader_storage_root = cache_root / "shaders";
   auto shader_storage_shareable_root = shader_storage_root / "shareable";
   std::error_code storage_ec;
@@ -1181,6 +1187,9 @@ bool VulkanPipelineCache::TranslateAnalyzedShader(SPIRVShaderTranslator& transla
                                                   VulkanShader::VulkanTranslation& translation) {
   VulkanShader& shader = static_cast<VulkanShader&>(translation.GetShader());
 
+#if defined(__ANDROID__)
+  hud::ShaderWork shader_work;
+#endif
   if (!translator.TranslateAnalyzedShader(translation)) {
     REXGPU_FAIL(false, "Shader {:016X} translation failed, marking as ignored",
                 shader.GetUcodeDataHash());
@@ -2833,6 +2842,9 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
     }
   }
 
+#if defined(__ANDROID__)
+  hud::ShaderWork shader_work;
+#endif
   if (creation_arguments.pixel_shader) {
     REXGPU_DEBUG("Creating graphics pipeline state with VS {:016X}, PS {:016X}",
                  creation_arguments.vertex_shader->GetShader().GetUcodeDataHash(),
