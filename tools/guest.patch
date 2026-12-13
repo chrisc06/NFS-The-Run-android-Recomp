@@ -1185,3 +1185,20 @@ diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.55.cpp b/pc/generated/nfs_
  	// stvewx v8,r0,r9
  	ea = (ctx.r9.u32) & ~0x3;
  	REX_STORE_U32(ea, ctx.v8.u32[3 - ((ea & 0xF) >> 2)]);
+diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.122.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.122.cpp
+--- a/pc/generated/nfs_main/nfs_the_run_recomp.122.cpp
++++ b/pc/generated/nfs_main/nfs_the_run_recomp.122.cpp
+@@ -1,2 +1,5 @@
+ #include "nfs_the_run_funcs.122.h"
++#if defined(__ANDROID__) && defined(__aarch64__)
++#include "src/biquad_filter.h"
++#endif
+ 
+@@ -77,2 +80,7 @@
+ 	ctx.f9.f64 = f64(temp.f32);
++#if defined(__ANDROID__) && defined(__aarch64__)
++    nfs::biquad::FilterPrefix(
++        ctx, [&](u32 address) { return std::bit_cast<float>(REX_LOAD_U32(address)); },
++        [&](u32 address, float value) { REX_STORE_U32(address, std::bit_cast<u32>(value)); });
++#endif
+ loc_82CB4B90:
