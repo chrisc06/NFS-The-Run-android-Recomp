@@ -1158,12 +1158,14 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
 
         spv::Id swizzled_signs[4] = {};
         spv::Id result_is_signed[4] = {};
-        spv::Id is_all_signed = spv::NoResult;
+        const bool plain_samples = UsesPlainTextureSamples();
+        spv::Id is_any_unsigned = spv::NoResult;
         spv::Id is_any_signed = spv::NoResult;
-        spv::Id const_uint_2 = builder_->makeUintConstant(2);
-        spv::Id const_uint_sign_signed =
-            builder_->makeUintConstant(std::to_underlying(xenos::TextureSign::kSigned));
-        {
+        if (!plain_samples) {
+          spv::Id is_all_signed = spv::NoResult;
+          spv::Id const_uint_2 = builder_->makeUintConstant(2);
+          spv::Id const_uint_sign_signed =
+              builder_->makeUintConstant(std::to_underlying(xenos::TextureSign::kSigned));
           u32 result_remaining_components = used_result_nonzero_components;
           u32 result_component_index;
           while (rex::bit_scan_forward(result_remaining_components, &result_component_index)) {
@@ -1189,9 +1191,8 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
               is_any_signed = is_component_signed;
             }
           }
+          is_any_unsigned = builder_->createUnaryOp(spv::OpLogicalNot, type_bool, is_all_signed);
         }
-        spv::Id is_any_unsigned =
-            builder_->createUnaryOp(spv::OpLogicalNot, type_bool, is_all_signed);
 
         id_vector_temp_.clear();
         id_vector_temp_.push_back(const_int_0_);
@@ -1749,6 +1750,10 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                     ? builder_->createCompositeExtract(sample_result_unsigned, type_float,
                                                        result_component_index)
                     : result[result_component_index];
+            if (plain_samples) {
+              result[result_component_index] = sample_result_component_unsigned;
+              continue;
+            }
             spv::Block& block_sign_head = *builder_->getBuildPoint();
             spv::Block* block_sign_signed =
                 features_.image_view_format_swizzle ? &builder_->makeNewBlock() : nullptr;
@@ -1822,7 +1827,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
         // num_format is applied after signs and gamma. Fixed-point textures sample as
         // normalized host values, so an integer num_format scales them back to guest
         // integer units here. Ported from Xenia Canary d119505289.
-        {
+        if (!plain_samples) {
           id_vector_temp_.clear();
           id_vector_temp_.push_back(
               builder_->makeIntConstant(kSystemConstantTextureIntegerScaleBits));
@@ -2024,6 +2029,17 @@ void SPIRVShaderTranslator::SampleTexture(spv::Builder::TextureParameters& textu
                                           spv::Id sampler, spv::Id is_any_unsigned,
                                           spv::Id is_any_signed, spv::Id& result_unsigned_out,
                                           spv::Id& result_signed_out) {
+  if (UsesPlainTextureSamples()) {
+    // Preserve the dynamic path's binding layout, coordinates, gradients and LOD.
+    texture_parameters.sampler = builder_->createBinOp(
+        spv::OpSampledImage, builder_->makeSampledImageType(builder_->getTypeId(image_unsigned)),
+        image_unsigned, sampler);
+    result_unsigned_out = builder_->createTextureCall(
+        spv::NoPrecision, type_float4, false, false, false, false, false, texture_parameters,
+        image_operands_mask);
+    result_signed_out = const_float4_0;
+    return;
+  }
   for (u32 i = 0; i < 2; ++i) {
     SPIRVBuilder::IfBuilder sign_if(i ? is_any_signed : is_any_unsigned,
                                     spv::SelectionControlDontFlattenMask, *builder_);

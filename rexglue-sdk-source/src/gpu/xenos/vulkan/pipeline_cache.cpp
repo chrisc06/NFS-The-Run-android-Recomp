@@ -18,6 +18,7 @@
 #include <rex/level_signal.h>
 #include "gpu/xenos/vulkan/level_warmup.h"
 #include "gpu/xenos/vulkan/linear_outputs.h"
+#include "gpu/xenos/vulkan/plain_samples.h"
 #include "gpu/xenos/host/vulkan/vulkan_instance.h"
 #endif
 
@@ -301,6 +302,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
               pipeline_stored_description.description.pixel_shader_modification);
           const auto& settings = command_processor_.GetVulkanSettings();
           if ((mod.pixel.linear_color_outputs && !settings.specialize_linear_outputs.Get()) ||
+              (mod.pixel.plain_texture_samples && !settings.specialize_plain_samples.Get()) ||
               (mod.pixel.omit_alpha_to_mask && !settings.specialize_alpha_to_mask.Get())) {
             continue;
           }
@@ -912,6 +914,12 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentPixelShaderMo
       }
     }
 #if defined(__ANDROID__)
+    if (command_processor_.GetVulkanSettings().specialize_plain_samples.Get() &&
+        !shader.GetMemExportEMWritten() &&
+        command_processor_.GetVulkanDevice()->GetProperties().imageViewFormatSwizzle) {
+      modification.pixel.plain_texture_samples = CanUsePlainSamples(
+          shader.GetTextureBindings(), [&](u32 index) { return regs.GetTextureFetch(index); });
+    }
     if (command_processor_.GetVulkanSettings().specialize_linear_outputs.Get()) {
       modification.pixel.linear_color_outputs = CanSkipOutputGamma(
           shader.GetWritesColorTargets(), render_target_cache_.IsGammaRenderTargetAsUnorm16(),

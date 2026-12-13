@@ -82,6 +82,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       u32 omit_alpha_to_mask : 1;
       /** Zero preserves per-target gamma selection in existing shader cache keys. */
       u32 linear_color_outputs : 1;
+      /** All bound textures are unsigned and use fractional sampling. */
+      u32 plain_texture_samples : 1;
     } pixel;
     u64 value = 0;
 
@@ -548,6 +550,11 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   bool IsSPIRVRectangleListVertexLoopEnabled() const {
     return IsSPIRVVertexShader() && GetSPIRVShaderModification().vertex.host_vertex_shader_type ==
                                         Shader::HostVertexShaderType::kRectangleListAsTriangleStrip;
+  }
+
+  bool UsesPlainTextureSamples() const {
+    return IsPixelShader() && features_.image_view_format_swizzle &&
+           GetSPIRVShaderModification().pixel.plain_texture_samples;
   }
 
   bool IsExecutionModeEarlyFragmentTests() const {
