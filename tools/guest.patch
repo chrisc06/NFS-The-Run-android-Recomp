@@ -46,6 +46,41 @@ diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.111.cpp b/pc/generated/nfs
  	if (ctx.cr6.lt) goto loc_82CBE0B8;
  loc_82CBE0E4:
  	// addi r3,r1,80
+diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.118.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.118.cpp
+--- a/pc/generated/nfs_main/nfs_the_run_recomp.118.cpp
++++ b/pc/generated/nfs_main/nfs_the_run_recomp.118.cpp
+@@ -29969,7 +29969,31 @@
+ 	return;
+ }
+ 
++#if defined(__ANDROID__) && defined(__aarch64__)
++#include <cstdlib>
++#include "src/vector_compare.h"
++
++template <bool Neon>
++REX_RECOMPILED_CODE_SECTION static void Compare_8392D548(PPCContext& __restrict ctx, u8* base);
++
+ DEFINE_REX_FUNC(sub_8392D548) {
++  static const bool neon = [] {
++    const char* mode = std::getenv("NFS_VECTOR_COMPARE");
++    return mode && mode[0] == '1' && !mode[1];
++  }();
++  if (neon) return Compare_8392D548<true>(ctx, base);
++  return Compare_8392D548<false>(ctx, base);
++}
++
++template <bool Neon>
++REX_RECOMPILED_CODE_SECTION static void Compare_8392D548(PPCContext& __restrict ctx, u8* base) {
++  // Select once per function, with no branches inside the guest loop.
++  constexpr auto simde_mm_min_ps = Neon ? nfs::vectors::Min : ::simde_mm_min_ps;
++  constexpr auto simde_mm_max_ps = Neon ? nfs::vectors::Max : ::simde_mm_max_ps;
++  constexpr auto simde_mm_cmpgt_ps = Neon ? nfs::vectors::CmpGt : ::simde_mm_cmpgt_ps;
++#else
++DEFINE_REX_FUNC(sub_8392D548) {
++#endif
+ 	REX_FUNC_PROLOGUE();
+ 	PPCRegister temp{};
+ 	PPCVRegister vTemp{};
 diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.13.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.13.cpp
 --- a/pc/generated/nfs_main/nfs_the_run_recomp.13.cpp
 +++ b/pc/generated/nfs_main/nfs_the_run_recomp.13.cpp
@@ -502,6 +537,42 @@ diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.7.cpp b/pc/generated/nfs_m
  	// cmpwi r3,0
  	ctx.cr0.Compare<i32>(ctx.r3.s32, 0, ctx.xer);
  	// blt 0x82cb03dc
+diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.74.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.74.cpp
+--- a/pc/generated/nfs_main/nfs_the_run_recomp.74.cpp
++++ b/pc/generated/nfs_main/nfs_the_run_recomp.74.cpp
+@@ -29120,7 +29120,32 @@
+ 	return;
+ }
+ 
++#if defined(__ANDROID__) && defined(__aarch64__)
++#include <cstdlib>
++#include "src/vector_compare.h"
++
++template <bool Neon>
++REX_RECOMPILED_CODE_SECTION static void Compare_8392DA00(PPCContext& __restrict ctx, u8* base);
++
+ DEFINE_REX_FUNC(sub_8392DA00) {
++  static const bool neon = [] {
++    const char* mode = std::getenv("NFS_VECTOR_COMPARE");
++    return mode && mode[0] == '1' && !mode[1];
++  }();
++  if (neon) return Compare_8392DA00<true>(ctx, base);
++  return Compare_8392DA00<false>(ctx, base);
++}
++
++template <bool Neon>
++REX_RECOMPILED_CODE_SECTION static void Compare_8392DA00(PPCContext& __restrict ctx, u8* base) {
++  // Select once per function, with no branches inside the guest loop.
++  constexpr auto simde_mm_min_ps = Neon ? nfs::vectors::Min : ::simde_mm_min_ps;
++  constexpr auto simde_mm_max_ps = Neon ? nfs::vectors::Max : ::simde_mm_max_ps;
++  constexpr auto simde_mm_cmpgt_ps = Neon ? nfs::vectors::CmpGt : ::simde_mm_cmpgt_ps;
++  constexpr auto simde_mm_cmpge_ps = Neon ? nfs::vectors::CmpGe : ::simde_mm_cmpge_ps;
++#else
++DEFINE_REX_FUNC(sub_8392DA00) {
++#endif
+ 	REX_FUNC_PROLOGUE();
+ 	PPCRegister temp{};
+ 	PPCVRegister vTemp{};
 diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.78.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.78.cpp
 --- a/pc/generated/nfs_main/nfs_the_run_recomp.78.cpp
 +++ b/pc/generated/nfs_main/nfs_the_run_recomp.78.cpp

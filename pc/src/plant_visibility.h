@@ -1,6 +1,6 @@
 #pragma once
 
-#include <arm_neon.h>
+#include "vector_compare.h"
 
 namespace nfs::visibility {
 
@@ -26,24 +26,9 @@ inline uint32x4_t LoadPacked(const uint8_t* src) {
   return vorrq_u32(vandq_u32(sign, vdupq_n_u32(0x80000000)), vandq_u32(normal, biased));
 }
 
-// Clang's strict floating-point mode scalarizes the NEON comparisons in
-// this loop. Use the instructions directly without relaxing FP elsewhere.
-inline uint32x4_t Greater(float32x4_t a, float32x4_t b) {
-  uint32x4_t result;
-  asm("fcmgt %0.4s, %1.4s, %2.4s" : "=w"(result) : "w"(a), "w"(b));
-  return result;
-}
-
-inline uint32x4_t GreaterEqual(float32x4_t a, float32x4_t b) {
-  uint32x4_t result;
-  asm("fcmge %0.4s, %1.4s, %2.4s" : "=w"(result) : "w"(a), "w"(b));
-  return result;
-}
-
-inline float32x4_t Max(float32x4_t a, float32x4_t b) {
-  // The generated MAXPS picks b for a tie or unordered comparison.
-  return vbslq_f32(Greater(a, b), a, b);
-}
+using vectors::Greater;
+using vectors::GreaterEqual;
+using vectors::Max;
 
 // 831C3D3C through 831C3D54. Preserve the intermediate register results
 // as well as the two bits tested by the visibility branch.
