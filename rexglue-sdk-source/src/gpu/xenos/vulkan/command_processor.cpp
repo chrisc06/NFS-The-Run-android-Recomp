@@ -81,6 +81,9 @@ struct FrameStats {
   unsigned swaps = 0, draws = 0, markers = 0, exports = 0, copies = 0;
   long long export_us = 0, copy_us = 0, marker_wait_us = 0, gpu_us = 0;
   unsigned measured_batches = 0;
+#if defined(__ANDROID__)
+  unsigned pixel_draws = 0, plain_draws = 0, linear_draws = 0, no_mask_draws = 0;
+#endif
   unsigned index_draws = 0, index_binds = 0;
   unsigned constant_requests = 0, constant_hits = 0;
   unsigned texture_requests = 0, texture_hits = 0;
@@ -97,6 +100,10 @@ struct FrameStats {
   long long export_wait_us = 0, export_bytes = 0;
 };
 thread_local FrameStats stats;
+#if defined(__ANDROID__)
+// Start counting after the first CPU sample establishes the interval baseline.
+thread_local bool count_shader_draws = false;
+#endif
 // Count only work on the calling thread inside the existing export timer.
 // In particular, waiting for the queue can itself record and submit commands.
 struct ExportTimingScope {
@@ -142,6 +149,9 @@ void ReportCpuUsage(long long elapsed_ms) {
     return flag && flag[0] == '1' && !flag[1];
 #endif
   }();
+#if defined(__ANDROID__)
+  count_shader_draws = enabled;
+#endif
   if (!enabled) return;
   static thread_local long long previous_process = -1, previous_command = -1;
   const auto process = ProcessCpuMillis();
@@ -152,6 +162,14 @@ void ReportCpuUsage(long long elapsed_ms) {
                  "VK CPU ms=%lld swaps=%u draws=%u process_ms=%lld command_ms=%lld\n",
                  elapsed_ms, stats.swaps, stats.draws,
                  process - previous_process, command - previous_command);
+#if defined(__ANDROID__)
+    if (stats.pixel_draws) {
+      std::fprintf(stderr,
+                   "VK SHADERS swaps=%u draws=%u pixel=%u plain=%u linear=%u no_mask=%u\n",
+                   stats.swaps, stats.draws, stats.pixel_draws, stats.plain_draws,
+                   stats.linear_draws, stats.no_mask_draws);
+    }
+#endif
   }
   previous_process = process;
   previous_command = command;
@@ -4564,6 +4582,16 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     }
     deferred_command_buffer_.CmdVkDrawIndexed(count, 1, first_index, 0, 0);
   }
+
+#if defined(__ANDROID__)
+  // Count each recorded draw once, even when sampler allocation retried.
+  if (count_shader_draws && pixel_shader) {
+    ++stats.pixel_draws;
+    stats.plain_draws += pixel_shader_modification.pixel.plain_texture_samples;
+    stats.linear_draws += pixel_shader_modification.pixel.linear_color_outputs;
+    stats.no_mask_draws += pixel_shader_modification.pixel.omit_alpha_to_mask;
+  }
+#endif
 
   // This one-point marker shader exports one dword at c0.x + c1.x.
   // The declared stream also contains CPU jobs that may change during the draw.

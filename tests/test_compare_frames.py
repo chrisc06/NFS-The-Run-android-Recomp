@@ -40,6 +40,14 @@ class FrameReports(unittest.TestCase):
         self.assertEqual(self.row(text), ["3000-3249", "40", "1.950", "0.150", "0.750",
                                           "0.200", "0.450", "0.75", "0.00"])
 
+    def test_shader_usage_counts_overlapping_variants_per_pixel_draw(self):
+        first = "VK SHADERS swaps=1 draws=3110 pixel=100 plain=20 linear=80 no_mask=95\n"
+        second = "VK SHADERS swaps=2 draws=6200 pixel=300 plain=180 linear=240 no_mask=205\r\n"
+        text = (first + second + first.replace("swaps=1", "swaps=0")
+                + first.replace("plain=20", "plain=101") + first.replace("draws=3110", "draws=410")
+                + first.replace("pixel=100", "pixel=0") + first.rstrip())
+        self.assertEqual(self.row(text), ["3000-3249", "400", "50.00", "80.00", "75.00"])
+
     def test_descriptor_use_weighted_by_requests(self):
         pc = "VK FRAME ms=1000 swaps=10 draws=31000\n"
         first = "VK TEXTURES requests=20 reused=10 writes=10\n"

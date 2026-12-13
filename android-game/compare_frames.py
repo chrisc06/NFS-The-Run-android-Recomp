@@ -95,6 +95,26 @@ def compare_cpu(paths):
               f"{command:.3f}", f"{per_k:.3f}")
 
 
+def shader_usage(text):
+    """Count recorded draws with a pixel shader. The three variants may overlap."""
+    totals = {}
+    for line in text.splitlines(keepends=True):
+        if not line.startswith("VK SHADERS "):
+            continue
+        row = re.fullmatch(r"VK SHADERS swaps=(\d+) draws=(\d+) pixel=(\d+) "
+                           r"plain=(\d+) linear=(\d+) no_mask=(\d+)\r?\n", line)
+        if not row:
+            continue
+        swaps, draws, pixel, *variants = map(int, row.groups())
+        if not swaps or not pixel or draws < 500 * swaps or max(variants) > pixel:
+            continue
+        band = draws // swaps // 250 * 250
+        group = totals.setdefault(band, [0] * 4)
+        for i, count in enumerate([pixel, *variants]):
+            group[i] += count
+    return totals
+
+
 def descriptor_usage(text):
     """Count complete descriptor reports from either PC or Android by draw load."""
     totals = {}
@@ -161,6 +181,12 @@ def report(path):
     for band, (ms, n, process, command, _) in sorted(cpu.items()):
         print(f"{band}-{band + 249}", n, f"{1000 * n / ms:.2f}", f"{process / n:.2f}",
               f"{command / n:.2f}", f"{process / ms:.2f}")
+
+    shaders = shader_usage(text)
+    if shaders:
+        print("Pixel draws by draws/frame  pixel_draws  plain_pct  linear_pct  no_mask_pct")
+    for band, (pixel, *variants) in sorted(shaders.items()):
+        print(f"{band}-{band + 249}", pixel, *(f"{100 * n / pixel:.2f}" for n in variants))
 
     usage = descriptor_usage(text)
     if usage:
