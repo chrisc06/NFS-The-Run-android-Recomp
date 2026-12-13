@@ -40,6 +40,8 @@ class VulkanSettings : public SettingOwner {
               "placeholder pipelines to avoid visible flashing");
   REX_SETTING(bool, submit_on_primary_buffer_end, true,
               "Submit command buffer when PM4 primary buffer ends");
+  REX_SETTING(bool, profile_exports, false,
+              "Measure CPU time spent submitting and waiting inside shader exports", kRequiresRestart);
   REX_SETTING(bool, sync_terrain_masks, false,
               "Return current vegetation masks to The Run before CPU placement", kRequiresRestart);
 #if defined(__ANDROID__)

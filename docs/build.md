@@ -104,6 +104,14 @@ A second wait at `82FB05DC` checks how many workers have finished. On the Find X
 
 The Find X10 skips GPU timestamps during normal play. Frame counts still appear in `VK FRAME`. For GPU timings, cold-start with `--ez skipGpuTimers false` or enable `--ez profilePasses true`. A zero in `VK TIMING batches` means the interval has no GPU measurements. Run `python android-game/compare_frames.py trace.txt` to compare similar draw counts. It reports overall FPS from total swaps and elapsed time in each group, and shows `n/a` for missing GPU timings.
 
+### Finding where shader exports spend CPU time
+
+Start Android with `--ez profileExports true` or PC with `--gpu.vulkan.profile_exports=true`. Run `python android-game/compare_frames.py trace.txt` on the captured log. This option is off by default and works with GPU timestamps disabled.
+
+The `VK EXPORT_STAGES` rows measure elapsed time on the rendering thread inside the existing export timer. In the report, pipeline covers pipeline cache finalization, record covers command replay and closing the Vulkan command buffer, submit includes acquiring the queue, and fence covers blocking Vulkan fence calls. Recording can include draws from earlier in the frame. The total also includes staging, bookkeeping and other work. It excludes later work on the completion thread. The four columns are parts of the total and can overlap with the older `VK EXPORT wait_us` measurement.
+
+Compare similar draw counts on the same road. Each column uses the total time divided by the number of frames in that group. The report skips intervals with no swaps or fewer than 500 draws per frame. A PC run using blocking readbacks can spend much longer waiting for fences than a phone using the queued path.
+
 ### Testing Vulkan index buffer reuse
 
 Cold-start Android with `--ez reuseIndexBindings true` or set `NFS_REUSE_INDEX_BINDINGS=1` before starting the PC build. Both builds default to the original behavior. The test binds a compatible buffer at offset zero and selects the starting element on each draw. A new command buffer, a different buffer or a change of index width requires a fresh bind.

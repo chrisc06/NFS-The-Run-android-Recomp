@@ -76,6 +76,9 @@ struct FrameStats {
   unsigned measured_batches = 0;
   unsigned index_draws = 0, index_binds = 0;
   unsigned terrain_maps = 0;
+  bool timing_export = false;
+  unsigned export_submits = 0, export_waits = 0;
+  long long pipeline_ns = 0, record_ns = 0, submit_ns = 0, fence_ns = 0;
   unsigned grouped_uploads = 0, overlapping_uploads = 0;
   unsigned delta_queued = 0;
   unsigned transfer_count = 0, transfer_queued = 0;
@@ -85,6 +88,22 @@ struct FrameStats {
   long long export_wait_us = 0, export_bytes = 0;
 };
 thread_local FrameStats stats;
+// Count only work on the calling thread inside the existing export timer.
+// In particular, waiting for the queue can itself record and submit commands.
+struct ExportTimingScope {
+  explicit ExportTimingScope(bool enabled) { stats.timing_export = enabled; }
+  ~ExportTimingScope() { stats.timing_export = false; }
+};
+
+struct ExportStageTimer {
+  FrameClock::time_point start = stats.timing_export ? FrameClock::now() : FrameClock::time_point{};
+  void AddTo(long long& ns) const {
+    if (stats.timing_export) {
+      ns += std::chrono::duration_cast<std::chrono::nanoseconds>(FrameClock::now() - start).count();
+    }
+  }
+};
+
 void ReportFrameStats() {
   const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
       FrameClock::now() - stats.start).count();
@@ -100,6 +119,14 @@ void ReportFrameStats() {
     std::fprintf(stderr, "VK EXPORT wait_us=%lld bytes=%lld allocations=%u snapshots=%u\n",
                  stats.export_wait_us, stats.export_bytes, stats.staging_allocations,
                  stats.snapshot_count);
+  }
+  if (stats.export_submits || stats.export_waits) {
+    std::fprintf(stderr,
+                 "VK EXPORT_STAGES swaps=%u draws=%u total_us=%lld pipeline_us=%lld record_us=%lld "
+                 "submit_us=%lld fence_us=%lld submits=%u waits=%u\n",
+                 stats.swaps, stats.draws, stats.export_us, stats.pipeline_ns / 1000,
+                 stats.record_ns / 1000, stats.submit_ns / 1000, stats.fence_ns / 1000,
+                 stats.export_submits, stats.export_waits);
   }
   if (stats.terrain_maps) {
     std::fprintf(stderr, "VK TERRAIN maps=%u\n", stats.terrain_maps);
@@ -3796,6 +3823,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
           memexport_ranges_.clear();
           memexport_ranges_.emplace_back(dst >> 2, bytes);
           const auto start = FrameClock::now();
+          ExportTimingScope timing(GetVulkanSettings().profile_exports.Get());
           ++stats.exports;
           // The GPU copy above remains visible to later GPU commands. Only
           // publication to guest memory moves to the same FIFO as markers.
@@ -4486,6 +4514,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     }
     if (memexport_total_size) {
       auto start = FrameClock::now();
+      ExportTimingScope timing(GetVulkanSettings().profile_exports.Get());
       ++stats.exports;
       if (single_word_export) ++stats.markers;
       if (!single_word_export && frame_current_ % 127 == 0) {
@@ -5476,9 +5505,12 @@ void VulkanCommandProcessor::CheckSubmissionFenceAndDeviceLoss(u64 await_submiss
     while (fences_awaited < fences_to_await) {
       const u32 chunk_size =
           static_cast<u32>(std::min(kFenceWaitChunkSize, fences_to_await - fences_awaited));
+      const ExportStageTimer fence_timer;
       VkResult wait_result = dfn.vkWaitForFences(
           device, chunk_size, submissions_in_flight_fences_.data() + fences_awaited, VK_TRUE,
           UINT64_MAX);
+      fence_timer.AddTo(stats.fence_ns);
+      if (stats.timing_export) ++stats.export_waits;
       if (wait_result != VK_SUCCESS) {
         REXGPU_ERROR("Failed to await submission completion Vulkan fences");
         if (wait_result == VK_ERROR_DEVICE_LOST) {
@@ -5833,7 +5865,9 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
 
     EndRenderPass();
 
+    const ExportStageTimer pipeline_timer;
     pipeline_cache_->EndSubmission();
+    pipeline_timer.AddTo(stats.pipeline_ns);
 
     render_target_cache_->EndSubmission();
 
@@ -5949,6 +5983,7 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
       command_buffer.timed = true;
     }
 #endif
+    const ExportStageTimer record_timer;
 #if defined(__ANDROID__)
     deferred_command_buffer_.Execute(command_buffer.buffer, command_buffer.pass_trace.get());
 #else
@@ -5963,6 +5998,7 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
       REXGPU_FAIL(false, "Failed to end a Vulkan command buffer");
     }
 
+    record_timer.AddTo(stats.record_ns);
     VkSubmitInfo submit_info;
     submit_info.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     submit_info.pNext = nullptr;
@@ -5985,11 +6021,14 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
       REXGPU_FAIL(false, "Failed to reset a Vulkan submission fence");
     }
     VkResult submit_result;
+    const ExportStageTimer submit_timer;
     {
       gpu::vulkan::VulkanDevice::Queue::Acquisition queue_acquisition =
           vulkan_device->AcquireQueue(vulkan_device->GetQueueFamilyGraphicsCompute(), 0);
       submit_result = dfn.vkQueueSubmit(queue_acquisition.GetQueue(), 1, &submit_info, fence);
     }
+    submit_timer.AddTo(stats.submit_ns);
+    if (stats.timing_export) ++stats.export_submits;
     if (submit_result != VK_SUCCESS) {
       REXGPU_ERROR("Failed to submit a Vulkan command buffer");
       if (submit_result == VK_ERROR_DEVICE_LOST && !device_lost_) {
