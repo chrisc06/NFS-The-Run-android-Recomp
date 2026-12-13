@@ -44,6 +44,14 @@ int main() {
 
   alignas(16) Table table{};
   assert(Search(table.data(), 255) == UINT32_MAX);
+  // The maximum priority still identifies a job, even when the other
+  // lane is empty. Sweep the sparse blocks and every ignored slot too.
+  for (unsigned i = 0; i < 512; ++i) {
+    table.fill(0);
+    Set(table, i, 1, 0xFFFFFF);
+    assert(Search(table.data(), 1) == Reference(table, 1));
+  }
+  table.fill(0);
   Set(table, 2, 1, 0xFFFFFF);
   Set(table, 4, 1, 0xFFFFFF);
   Set(table, 258, 1, 0);
