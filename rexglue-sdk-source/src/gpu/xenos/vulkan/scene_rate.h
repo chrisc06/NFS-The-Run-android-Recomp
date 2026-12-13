@@ -6,19 +6,28 @@
 namespace rex::gpu::vulkan::scene_rate {
 
 // Android thermal severity levels NONE, LIGHT and MODERATE or higher.
-// Only use quarter-height shading after 20 seconds at MODERATE, or at SEVERE.
+// On the Find X10 the first CPU limit cut followed MODERATE by 14-19 s.
+// Allow 8 s to filter short spikes while leaving time to reduce GPU load.
 // Cooling must persist for 30 seconds per step. A hotter sample wins immediately.
 struct Controller {
   unsigned level = 2;
   std::int64_t cooling_since = -1;
   std::int64_t hot_since = -1;
+  std::int64_t last_sample = -1;
   bool initialized = false;
 
   unsigned Update(int status, std::int64_t now_ms) {
+    // The HUD samples about once per second. Allow scheduling jitter but
+    // don't count a suspended activity or stalled UI as continuous readings.
+    if (status < 0 || last_sample < 0 || now_ms < last_sample || now_ms - last_sample > 3000) {
+      hot_since = cooling_since = -1;
+    }
+    if (status < 0) return level;
+    last_sample = now_ms;
     unsigned target = status == 0 ? 0 : status == 1 ? 1 : 2;
     if (status >= 2) {
-      if (hot_since < 0 || now_ms < hot_since) hot_since = now_ms;
-      if (status >= 3 || now_ms - hot_since >= 20000) target = 3;
+      if (hot_since < 0) hot_since = now_ms;
+      if (status >= 3 || now_ms - hot_since >= 8000) target = 3;
     } else {
       hot_since = -1;
     }
@@ -26,7 +35,7 @@ struct Controller {
       initialized = true;
       level = target;
       cooling_since = -1;
-    } else if (cooling_since < 0 || now_ms < cooling_since) {
+    } else if (cooling_since < 0) {
       cooling_since = now_ms;
     } else if (now_ms - cooling_since >= 30000) {
       --level;

@@ -70,7 +70,8 @@ public final class RunActivity extends SDLActivity {
                     }
                 }
                 if (thermal != null) {
-                    thermalScene(thermal.getCurrentThermalStatus(), now);
+                    // Include time asleep so the controller can detect missing samples.
+                    thermalScene(thermal.getCurrentThermalStatus(), android.os.SystemClock.elapsedRealtime());
                 }
                 sampleTime = now;
                 lastFrames = frames;
