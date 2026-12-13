@@ -198,6 +198,8 @@ public final class RunActivity extends SDLActivity {
                     testedDevice && getIntent().getBooleanExtra("copyBlocks", true) ? "1" : "0", true);
             android.system.Os.setenv("NFS_MIX_BLOCKS",
                     testedDevice && getIntent().getBooleanExtra("mixBlocks", false) ? "1" : "0", true);
+            android.system.Os.setenv("NFS_STEREO_RAMP",
+                    testedDevice && getIntent().getBooleanExtra("stereoRamp", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_JOB_SEARCH",
                     testedDevice && getIntent().getBooleanExtra("jobSearch", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_PACE_EMPTY_JOBS",

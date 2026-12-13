@@ -58,6 +58,45 @@ diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.118.cpp b/pc/generated/nfs
  	REX_FUNC_PROLOGUE();
  	PPCRegister temp{};
  	PPCVRegister vTemp{};
+diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.121.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.121.cpp
+--- a/pc/generated/nfs_main/nfs_the_run_recomp.121.cpp
++++ b/pc/generated/nfs_main/nfs_the_run_recomp.121.cpp
+@@ -1,2 +1,6 @@
++#if defined(__ANDROID__) && defined(__aarch64__)
++#include <cstdlib>
++#include "src/stereo_ramp.h"
++#endif
+ #include "nfs_the_run_funcs.121.h"
+ 
+@@ -6917,4 +6921,28 @@
+ 	// mtctr r7
+ 	ctx.ctr.u64 = ctx.r7.u64;
++#if defined(__ANDROID__) && defined(__aarch64__)
++  {
++    static const bool stereo_ramp = [] {
++      const char* mode = std::getenv("NFS_STEREO_RAMP");
++      return mode && mode[0] == '1' && !mode[1];
++    }();
++    if (stereo_ramp) {
++      const u32 groups = nfs::mix::StereoPrefix(ctx.r11.u32, ctx.r10.u32, ctx.ctr.u32);
++      if (groups) {
++        ctx.fpscr.SetFlushMode(ctx.vscr.nj);
++        auto* dst = REX_RAW_ADDR(ctx.r11.u32);
++        const auto* src = REX_RAW_ADDR(ctx.r10.u32);
++        if (ctx.r3.u32) {
++          nfs::mix::StereoRamp<true>(dst, src, groups, ctx.v0.f32, ctx.v13.f32, ctx.v63.f32);
++        } else {
++          nfs::mix::StereoRamp<false>(dst, src, groups, ctx.v0.f32, ctx.v13.f32, ctx.v63.f32);
++        }
++        ctx.r10.u64 += groups * 16;
++        ctx.r11.u64 += groups * 32;
++        ctx.ctr.u64 -= groups;
++      }
++    }
++  }
++#endif
+ loc_82FB6360:
+ 	// lvrx128 v54,r9,r10
 diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.13.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.13.cpp
 --- a/pc/generated/nfs_main/nfs_the_run_recomp.13.cpp
 +++ b/pc/generated/nfs_main/nfs_the_run_recomp.13.cpp
