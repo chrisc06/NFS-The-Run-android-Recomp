@@ -115,6 +115,27 @@ class DisplayIntervals(unittest.TestCase):
         text += "bad line\n1 90 2\n1 90 2\n1 100 2\n"
         self.assertEqual(tool["present_intervals"](text), [10])
 
+    def test_window_excludes_both_boundary_gaps_and_repeated_polls(self):
+        text = self.poll(0, 100, 110, 125, 140) + self.poll(110, 125, 140, 180)
+        intervals, delays = tool["display_samples"](text, (10, 40))
+        self.assertEqual(intervals, [15])
+        self.assertEqual(delays, [108, 123])
+
+    def test_bad_ready_times_do_not_invalidate_actual_present(self):
+        text = "0 10 0\n0 20 -1\n0 30 31\n0 40 9223372036854775807\n0 50 42\n"
+        self.assertEqual(tool["display_samples"](text), ([10] * 4, [8]))
+
+    def test_window_reports_short_and_long_frames(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            trace = Path(tmp) / "latency.txt"
+            trace.write_text("0 10000000 8000000\n0 26000000 23000000\n"
+                             "0 76000000 72000000\n0 109000000 104000000\n")
+            output = io.StringIO()
+            with redirect_stdout(output):
+                tool["report_pacing"](trace, (0, 1_000_000_000))
+            self.assertIn("31-36ms=1/3 (33.3%) worst_ms=50.00 short=1 long=1", output.getvalue())
+            self.assertIn("frames=4 median=3.50 p95=5.00", output.getvalue())
+
     def test_weighted_timing_and_slow_count(self):
         with tempfile.TemporaryDirectory() as tmp:
             trace = Path(tmp) / "latency.txt"

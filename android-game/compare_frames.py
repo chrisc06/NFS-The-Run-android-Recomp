@@ -196,29 +196,41 @@ def report(path):
               f"{100 * reused / requests:.2f}", f"{writes / n:.2f}")
 
 
-def present_intervals(text):
-    """Actual display intervals from one layer's SurfaceFlinger --latency dumps."""
+def display_samples(text, window=None):
+    """Unique adjacent presents and frame-ready delays for a single layer."""
     # AOSP FrameTracker::dumpStats emits desired, actual and ready times (ns).
     # Each poll repeats a bounded history. Never time the gap between polls.
     intervals = set()
-    previous = None
+    delays = {}
+    previous = origin = None
     for line in text.splitlines():
-        row = re.fullmatch(r"\s*-?\d+\s+(-?\d+)\s+-?\d+\s*", line)
+        row = re.fullmatch(r"\s*-?\d+\s+(-?\d+)\s+(-?\d+)\s*", line)
         if not row:
             previous = None
             continue
-        actual = int(row[1])
+        actual, ready = map(int, row.groups())
         if not 0 < actual < 2**63 - 1:
+            previous = None
+            continue
+        if origin is None:
+            origin = actual
+        if window and not window[0] <= actual - origin < window[1]:
             previous = None
             continue
         if previous is not None and actual > previous:
             intervals.add((previous, actual))
+        if 0 < ready <= actual:
+            delays[actual] = actual - ready
         previous = actual
-    return sorted(b - a for a, b in intervals)
+    return sorted(b - a for a, b in intervals), sorted(delays.values())
 
 
-def report_pacing(path):
-    intervals = present_intervals(Path(path).read_text(errors="replace"))
+def present_intervals(text):
+    return display_samples(text)[0]
+
+
+def report_pacing(path, window=None):
+    intervals, delays = display_samples(Path(path).read_text(errors="replace"), window)
     if not intervals:
         print(path, "No consecutive display timestamps")
         return
@@ -227,6 +239,18 @@ def report_pacing(path):
     p95 = intervals[(95 * n - 1) // 100]
     p99 = intervals[(99 * n - 1) // 100]
     slow = sum(ns > 34_000_000 for ns in intervals)
+    if window:
+        # Count both short and long frames. A 16/50 ms pair also averages 30 FPS.
+        short = sum(ns < 31_000_000 for ns in intervals)
+        long = sum(ns > 36_000_000 for ns in intervals)
+        regular = n - short - long
+        print(path, f"window_s={window[0]/1e9:g}..{window[1]/1e9:g}",
+              f"31-36ms={regular}/{n} ({100 * regular / n:.1f}%)",
+              f"worst_ms={max(intervals)/1e6:.2f}", f"short={short} long={long}")
+        if delays:
+            print("ready_to_display_ms", f"frames={len(delays)}",
+                  f"median={median(delays)/1e6:.2f}",
+                  f"p95={delays[(95 * len(delays) - 1) // 100]/1e6:.2f}")
     print(path, "intervals  sampled_s  sampled_fps  median_ms  p95_ms  p99_ms  over_34ms")
     print(n, f"{sum(intervals) / 1e9:.2f}", f"{n * 1e9 / sum(intervals):.2f}",
           f"{median(intervals) / 1e6:.2f}", f"{p95 / 1e6:.2f}", f"{p99 / 1e6:.2f}",
@@ -241,8 +265,16 @@ if __name__ == "__main__":
                       help="Compare two driving logs with profileCpu enabled at similar draw counts")
     mode.add_argument("--pacing", action="store_true",
                       help="Read SurfaceFlinger --latency dumps for a single layer per file")
+    parser.add_argument("--window", nargs=2, type=int, metavar=("START", "END"),
+                        help="Measure pacing from START to END seconds after the first valid "
+                             "present, excluding END. Also report 30 FPS cadence and ready delays.")
     parser.add_argument("paths", nargs="+")
     args = parser.parse_args()
+    window = None
+    if args.window:
+        if not args.pacing or not 0 <= args.window[0] < args.window[1]:
+            parser.error("--window needs --pacing and 0 <= START < END")
+        window = tuple(sec * 1_000_000_000 for sec in args.window)
     if args.compare_cpu:
         if len(args.paths) != 2:
             parser.error("--compare-cpu requires two logs")
@@ -250,6 +282,6 @@ if __name__ == "__main__":
     else:
         for path in args.paths:
             if args.pacing:
-                report_pacing(path)
+                report_pacing(path, window)
             else:
                 report(path)
