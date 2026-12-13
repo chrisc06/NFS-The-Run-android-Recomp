@@ -27,6 +27,21 @@ public final class PromptTest {
 
     public static void main(String[] args) {
         expect("empty scene", 0);
+        // Faint gauge with an orange label in its tick region.
+        for(int i=0;i<16;i++) {
+            double angle=i*Math.PI/16;
+            int x=346+(int)Math.round(24*Math.cos(angle));
+            int y=179+(int)Math.round(24*Math.sin(angle));
+            frame[y*410+x]=-1;
+        }
+        Arrays.fill(frame, 173*410+335, 173*410+349, -1);
+        for(int y=161;y<165;y++) Arrays.fill(frame, y*410+360, y*410+370, 0xFFDD540A);
+        expect("faint speedometer", Prompt.DRIVE);
+        for(int y=23;y<30;y++) Arrays.fill(frame, y*410+200, y*410+216, 0xFFDD540A);
+        expect("map position and next location", 0);
+        for(int y=172;y<176;y++) Arrays.fill(frame, y*410+335, y*410+349, -1);
+        expect("clear gauge despite orange scenery", Prompt.DRIVE_CONFIRMED);
+        Arrays.fill(frame, 0);
         Arrays.fill(frame, 17*410+44, 17*410+84, 0xFFDD540A);
         expect("menu heading", Prompt.MENU);
         icon(0xFF2645D8, 6);

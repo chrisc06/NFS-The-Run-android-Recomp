@@ -115,7 +115,13 @@ public final class RunActivity extends SDLActivity {
                 }
                 // On a clear gauge, replace any stale escape prompt immediately.
                 if(rim>=12 && speed>=30 && ticks>=20) return DRIVE_CONFIRMED;
-                if(rim>=9) return DRIVE;
+                if(rim>=9) {
+                    // The route map's orange destination label sits where the
+                    // tachometer would be. Check the position counter too.
+                    if(orangePixels(frame,189,19,44,24)>=60 &&
+                       orangePixels(frame,304,160,70,15)>=18) return 0;
+                    return DRIVE;
+                }
             }
             for(int y=0;y<28;y++) System.arraycopy(frame,(168+y)*410+177,patch,y*56,56);
             if(retryMenu(frame)) return MENU;
@@ -433,6 +439,8 @@ public final class RunActivity extends SDLActivity {
             if(selecting) return true;
             if(mode==MENU || mode==SCENE) return gestureEvent(e,action);
             if(action==MotionEvent.ACTION_UP) { reset(); return true; }
+            int oldMask=mask, oldStick=stick;
+            float oldDx=dx, oldDy=dy;
             if(action==MotionEvent.ACTION_POINTER_UP && e.getPointerId(index)==stick) stick=-1;
             if((action==MotionEvent.ACTION_DOWN || action==MotionEvent.ACTION_POINTER_DOWN)
                     && stick<0 && Math.hypot(e.getX(index)-cx,e.getY(index)-cy)<r*1.35f)
@@ -448,7 +456,11 @@ public final class RunActivity extends SDLActivity {
             }
             touchPad(mask&65535,Math.round(dx*32767),Math.round(-dy*32767),
                     (mask&65536)!=0?255:0,(mask&131072)!=0?255:0);
-            invalidate();
+            // Deliver every analog sample, but leave an unchanged overlay
+            // alone while a finger rests on a pedal or the stick.
+            if(mask!=oldMask || stick!=oldStick ||
+               Math.round(dx*r*.69f)!=Math.round(oldDx*r*.69f) ||
+               Math.round(dy*r*.69f)!=Math.round(oldDy*r*.69f)) invalidate();
             return true;
         }
         @Override protected void onDraw(Canvas c) {
@@ -502,7 +514,7 @@ public final class RunActivity extends SDLActivity {
                 paint.setColor(0x99ffffff); c.drawCircle(cx,cy,r,paint);
                 paint.setStyle(Paint.Style.FILL);
                 paint.setColor(stick<0?0x88ffffff:0xffff971f);
-                c.drawCircle(cx+dx*r*.69f,cy+dy*r*.69f,r*.34f,paint);
+                c.drawCircle(cx+Math.round(dx*r*.69f),cy+Math.round(dy*r*.69f),r*.34f,paint);
             }
             for(int i=0;i<box.length;i++) {
                 if(!visible(i)) continue;
