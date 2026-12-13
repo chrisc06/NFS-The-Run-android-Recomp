@@ -4,6 +4,28 @@
 
 namespace nfs::visibility {
 
+// The 16 KiB build changes the guest mapping at 0xE0000000. Keep
+// the two original aligned loads for records that straddle that split
+// or wrap at the end of guest memory.
+template <unsigned Bytes>
+inline bool Contiguous(uint32_t address) {
+  static_assert(Bytes == 8 || Bytes == 16);
+  return address <= 0xE0000000u - Bytes ||
+         (address >= 0xE0000000u && address <= UINT32_MAX - (Bytes - 1));
+}
+
+// The visibility loop consumes four big-endian packed components in
+// reverse lane order. Its zero-exponent inputs become signed zero and
+// exponent 31 stays finite, so an IEEE half conversion would change them.
+inline uint32x4_t LoadPacked(const uint8_t* src) {
+  const auto bits = vreinterpret_u16_u8(vrev64_u8(vld1_u8(src)));
+  const auto magnitude = vand_u16(bits, vdup_n_u16(0x7fff));
+  const auto normal = vcgeq_u32(vmovl_u16(magnitude), vdupq_n_u32(0x400));
+  const auto biased = vaddq_u32(vshll_n_u16(magnitude, 13), vdupq_n_u32(0x38000000));
+  const auto sign = vshlq_n_u32(vmovl_u16(bits), 16);
+  return vorrq_u32(vandq_u32(sign, vdupq_n_u32(0x80000000)), vandq_u32(normal, biased));
+}
+
 // Clang's strict floating-point mode scalarizes the NEON comparisons in
 // this loop. Use the instructions directly without relaxing FP elsewhere.
 inline uint32x4_t Greater(float32x4_t a, float32x4_t b) {

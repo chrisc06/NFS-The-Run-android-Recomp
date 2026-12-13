@@ -18,7 +18,36 @@ struct Registers {
 
 static float Max(float a, float b) { return a > b ? a : b; }
 
+static void CheckPacked() {
+  using nfs::visibility::Contiguous;
+  assert(Contiguous<8>(0xdffffff8u) && !Contiguous<8>(0xdffffff9u));
+  assert(Contiguous<16>(0xdffffff0u) && !Contiguous<16>(0xdffffff1u));
+  assert(Contiguous<16>(0xe0000000u) && Contiguous<8>(0));
+  assert(Contiguous<8>(0xfffffff8u) && !Contiguous<8>(0xfffffff9u));
+  assert(Contiguous<16>(0xfffffff0u) && !Contiguous<16>(0xfffffff1u));
+  alignas(16) std::uint8_t bytes[24]{};
+  for (unsigned offset = 0; offset < 16; ++offset) {
+    for (unsigned i = 0; i < 65536; ++i) {
+      std::uint32_t expected[4], actual[4];
+      for (unsigned j = 0; j < 4; ++j) {
+        const unsigned bits = (i + 12347 * j) & 0xffff;
+        bytes[offset + 2 * j] = static_cast<std::uint8_t>(bits >> 8);
+        bytes[offset + 2 * j + 1] = static_cast<std::uint8_t>(bits);
+        const unsigned exponent = (bits >> 10) & 31;
+        const unsigned sign = (bits & 0x8000) << 16;
+        const unsigned mantissa = (bits & 1023) << 13;
+        const unsigned value = exponent ? ((exponent + 112) << 23) | mantissa : 0;
+        expected[3 - j] = sign | value;
+      }
+      vst1q_u32(actual, nfs::visibility::LoadPacked(bytes + offset));
+      assert(std::memcmp(expected, actual, sizeof(actual)) == 0);
+    }
+  }
+  std::puts("65536 packed values in all lanes at 16 alignments passed");
+}
+
 int main() {
+  CheckPacked();
   constexpr std::uint32_t edges[] = {
       0, 0x80000000, 1, 0x80000001, 0x7f800000, 0xff800000,
       0x7fc08000, 0xffc00110, 0x7f800001, 0x3f800000, 0xbf800000};

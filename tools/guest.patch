@@ -1143,7 +1143,57 @@ diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.55.cpp b/pc/generated/nfs_
  
  DEFINE_REX_FUNC(sub_82CB1E50) {
  	REX_FUNC_PROLOGUE();
-@@ -12810,7 +12813,11 @@
+@@ -12608,6 +12611,14 @@
+ 	ctx.r29.s64 = 0;
+ 	// beq 0x831c3b78
+ 	if (ctx.cr0.eq) goto loc_831C3B78;
++#if defined(__ANDROID__) && defined(__aarch64__)
++    if (nfs::visibility::Contiguous<8>(ctx.r30.u32)) {
++      ctx.r11.s64 = 8;
++      ctx.r26.u64 = ctx.r30.u64;
++      vst1q_u32(ctx.v13.u32, nfs::visibility::LoadPacked(REX_RAW_ADDR(ctx.r30.u32)));
++    } else
++#endif
++    {
+ 	// lvlx v0,0,r30
+ 	temp.u32 = ctx.r30.u32;
+ 	simde_mm_store_si128((simde__m128i*)ctx.v0.u8, simde_mm_shuffle_epi8(simde_mm_load_si128((simde__m128i*)REX_RAW_ADDR(temp.u32 & ~0xF)), simde_mm_load_si128((simde__m128i*)&kVectorMaskL[(temp.u32 & 0xF) * 16])));
+@@ -12639,6 +12650,7 @@
+ 	vTemp.u32[0] = ((temp.u32 & 0x8000) << 16) | (((temp.u32 & 0x7C00) + 0x1C000) << 13) | ((temp.u32 & 0x03FF) << 13);
+ 	if ((temp.u32 & 0x7C00) == 0) vTemp.u32[0] = (temp.u32 & 0x8000) << 16;
+ 	ctx.v13.u32[0] = vTemp.u32[0];
++    }
+ 	// vpermwi128 v12,v13,216
+ 	simde_mm_store_si128((simde__m128i*)ctx.v12.u32, simde_mm_shuffle_epi32(simde_mm_load_si128((simde__m128i*)ctx.v13.u32), 0x27));
+ 	// vpermwi128 v0,v13,57
+@@ -12654,6 +12666,18 @@
+ 	// b 0x831c3bb0
+ 	goto loc_831C3BB0;
+ loc_831C3B78:
++#if defined(__ANDROID__) && defined(__aarch64__)
++    if (nfs::visibility::Contiguous<16>(ctx.r30.u32) &&
++        nfs::visibility::Contiguous<8>(ctx.r14.u32)) {
++      ctx.r11.s64 = 16;
++      ctx.r10.s64 = 8;
++      ctx.r29.u64 = ctx.r30.u64;
++      vst1q_u32(ctx.v13.u32, nfs::visibility::LoadPacked(REX_RAW_ADDR(ctx.r14.u32)));
++      vst1q_u32(ctx.v0.u32, nfs::visibility::LoadPacked(REX_RAW_ADDR(ctx.r30.u32 + 8)));
++      vst1q_u32(ctx.v12.u32, nfs::visibility::LoadPacked(REX_RAW_ADDR(ctx.r30.u32)));
++    } else
++#endif
++    {
+ 	// li r11,16
+ 	ctx.r11.s64 = 16;
+ 	// lvlx v0,0,r14
+@@ -12731,6 +12755,7 @@
+ 	vTemp.u32[0] = ((temp.u32 & 0x8000) << 16) | (((temp.u32 & 0x7C00) + 0x1C000) << 13) | ((temp.u32 & 0x03FF) << 13);
+ 	if ((temp.u32 & 0x7C00) == 0) vTemp.u32[0] = (temp.u32 & 0x8000) << 16;
+ 	ctx.v12.u32[0] = vTemp.u32[0];
++    }
+ loc_831C3BB0:
+ 	// vmulfp128 v11,v124,v12
+ 	ctx.fpscr.SetFlushMode(ctx.vscr.nj);
+@@ -12810,7 +12835,11 @@
  	// vmsum3fp128 v10,v10,v10
  	simde_mm_store_ps(ctx.v10.f32, simde_mm_dp_ps(simde_mm_load_ps(ctx.v10.f32), simde_mm_load_ps(ctx.v10.f32), 0xEF));
  	// vcmpgtfp128. v8,v10,v108
@@ -1155,7 +1205,7 @@ diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.55.cpp b/pc/generated/nfs_
  	ctx.cr6.SetFromMask(simde_mm_load_ps(ctx.v8.f32), 0xF);
  	// blt cr6,0x831c3f24
  	if (ctx.cr6.lt) goto loc_831C3F24;
-@@ -12876,7 +12883,11 @@
+@@ -12876,7 +12905,11 @@
  	simde_mm_store_si128((simde__m128i*)ctx.v8.u8, simde_mm_shuffle_epi8(simde_mm_load_si128((simde__m128i*)REX_RAW_ADDR(ea)), simde_mm_load_si128((simde__m128i*)kVectorMaskL)));
  	// vcmpgtfp. v8,v10,v8
  	ctx.fpscr.SetFlushMode(ctx.vscr.nj);
@@ -1167,7 +1217,7 @@ diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.55.cpp b/pc/generated/nfs_
  	ctx.cr6.SetFromMask(simde_mm_load_ps(ctx.v8.f32), 0xF);
  	// blt cr6,0x831c3d6c
  	if (ctx.cr6.lt) goto loc_831C3D6C;
-@@ -12946,6 +12957,9 @@
+@@ -12946,6 +12979,9 @@
  	ctx.r4.u64 = REX_STACK_LOAD_U32(ctx.r1.u32 + 84);
  	// vmsum4fp128 v8,v1,v8
  	simde_mm_store_ps(ctx.v8.f32, simde_mm_dp_ps(simde_mm_load_ps(ctx.v1.f32), simde_mm_load_ps(ctx.v8.f32), 0xFF));
@@ -1177,7 +1227,7 @@ diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.55.cpp b/pc/generated/nfs_
  	// vmaxfp v7,v7,v3
  	simde_mm_store_ps(ctx.v7.f32, simde_mm_max_ps(simde_mm_load_ps(ctx.v7.f32), simde_mm_load_ps(ctx.v3.f32)));
  	// vmaxfp v4,v2,v4
-@@ -12965,6 +12979,7 @@
+@@ -12965,6 +13001,7 @@
  	ctx.v8.u32[1] = ctx.v8.u32[1] >> (ctx.v5.u8[4] & 0x1F);
  	ctx.v8.u32[2] = ctx.v8.u32[2] >> (ctx.v5.u8[8] & 0x1F);
  	ctx.v8.u32[3] = ctx.v8.u32[3] >> (ctx.v5.u8[12] & 0x1F);
