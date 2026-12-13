@@ -102,9 +102,17 @@ A second wait at `82FB05DC` checks how many workers have finished. On the Find X
 
 The Find X10 skips GPU timestamps during normal play. Frame counts still appear in `VK FRAME`. For GPU timings, cold-start with `--ez skipGpuTimers false` or enable `--ez profilePasses true`. A zero in `VK TIMING batches` means the interval has no GPU measurements. Run `python android-game/compare_frames.py trace.txt` to compare similar draw counts. It reports overall FPS from total swaps and elapsed time in each group, and shows `n/a` for missing GPU timings.
 
+### Reading Android thermal reports
+
+With `ANDROID_HOME` set, run `python android-game/thermal_report.py --serial SERIAL` for one reading. Add `--watch` to sample a running session. The optional `--background-on-severe` switch sends Home if the same game is still in front and the overall or a monitored sensor status reaches 3 or higher. The helper does not change thermal limits.
+
+The output keeps the overall status and live CPU, GPU, SoC, skin and battery entries separate when available. Android allows [vendor thermal readings](https://source.android.com/docs/core/power/thermal-mitigation) to represent mitigation thresholds. Treat the reported values as device telemetry. They cannot establish an exact physical temperature or clock speed.
+
 ### Checking grass placement on Android
 
 The Find X10 queues the four 64 by 64 terrain maps that control grass placement. The game used to read the previous contents of a reused buffer, which could put grass across both lanes. The CPU waits for a pending copy when it samples either the density map that controls placement or the second map that controls plant size. Roadside vegetation stays enabled.
+
+The terrain texture compressor also declares a 1 MiB stream. When the shader pair, rectangle, constants and lookup table match a 64 by 64 block tile, Vulkan copies two 32 KiB bands before and after the draw. Other layouts keep the full snapshot. The [comparison test](../tests/terrain_atlas_test.cpp) checks the merged result against the full stream, including unrelated CPU writes.
 
 For a comparison, cold-start with `--ez queueTerrainMasks false` to wait at each copy instead. Add `--ez batchGeometry false` to also turn off the Find X10's geometry batching. Keep `syncTerrainMasks` on and `hideScatteredMeshes` off. Check the centerline and shoulder at the start of Altamont Pass Rd. Disabling `syncTerrainMasks` can bring back the misplaced grass.
 

@@ -46,6 +46,7 @@
 #include <rex/xenos/register.h>
 #include "gpu/xenos/vulkan/command_processor.h"
 #include "gpu/xenos/vulkan/export_delta.h"
+#include "gpu/xenos/vulkan/terrain_atlas.h"
 #include "gpu/xenos/vulkan/terrain_mask.h"
 #include "gpu/xenos/physical_memory.h"
 #include "gpu/xenos/host/present_policy.h"
@@ -1835,7 +1836,9 @@ void VulkanCommandProcessor::RunMarkerWorker() {
       if (coherent || api.vkInvalidateMappedMemoryRanges(gpu->GetDevice(), 1, &range) == VK_SUCCESS) {
         if (auto* dst = GetPhysicalForWrite(physical_memory_, job.address, job.size)) {
           if (job.compare_snapshot) {
-            updated = MergeExportDelta(dst, static_cast<const u8*>(src.mapping), job.size);
+            const auto* data = static_cast<const u8*>(src.mapping);
+            updated = src.compact_atlas ? TerrainAtlas::Merge(dst, data)
+                                        : MergeExportDelta(dst, data, job.size);
           } else {
             std::memcpy(dst, src.mapping, job.size);
           }
@@ -4280,17 +4283,55 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   auto& snapshot = queued_snapshot ? *queued_snapshot : export_snapshot_;
   if (compare_export) {
     const auto& range = memexport_ranges_.front();
-    if (PrepareExportStaging(snapshot, 2ull * range.size_bytes)) {
+    bool compact_atlas = false;
+#if defined(__ANDROID__)
+    // Only the queued terrain compressor uses this layout. A different
+    // rectangle, lookup texture or shader keeps the full stream snapshot.
+    if (queued_snapshot && vertex_shader->GetUcodeDataHash() == 0xB26576607DA130C5ull &&
+        prim_type == xenos::PrimitiveType::kRectangleList && index_count == 3 &&
+        index_buffer_info && index_buffer_info->format == xenos::IndexFormat::kInt16 &&
+        index_buffer_info->endianness == xenos::Endian::k8in16 &&
+        index_buffer_info->length == 6 && !regs.Get<u32>(xenos::Register::VGT_INDX_OFFSET) &&
+        !regs.Get<u32>(xenos::Register::VGT_MIN_VTX_INDX) &&
+        regs.Get<u32>(xenos::Register::VGT_MAX_VTX_INDX) >= 3 &&
+        viewport_info.xy_extent[0] == 64 && viewport_info.xy_extent[1] == 64 &&
+        !viewport_info.xy_offset[0] && !viewport_info.xy_offset[1] &&
+        regs.Get<xenos::reg::SQ_VS_CONST>().base == 0 &&
+        regs.Get<xenos::reg::SQ_PS_CONST>().base == 256) {
+      const auto vf = regs.GetVertexFetch(95);
+      const auto tf = regs.GetTextureFetch(1);
+      if (vf.type == xenos::FetchConstantType::kVertex && vf.size == 20 &&
+          vf.endian == xenos::Endian::k8in32 && tf.dword_0 == 0x80400002 &&
+          (tf.dword_1 & 0xFFF) == 0x058 && tf.dword_2 == 0x0003E01F &&
+          tf.dword_3 == 0x01001401 && !tf.dword_4 && tf.dword_5 == 0x200) {
+        compact_atlas = TerrainAtlas::Matches(
+            regs.values + std::to_underlying(xenos::Register::SHADER_CONSTANT_000_X),
+            regs.values + std::to_underlying(xenos::Register::SHADER_CONSTANT_256_X),
+            GetPhysicalForRead(physical_memory_, vf.address * 4, 80),
+            GetPhysicalForRead(physical_memory_, index_buffer_info->guest_base, 6),
+            GetPhysicalForRead(physical_memory_, tf.base_address << 12, 3072));
+      }
+    }
+#endif
+    const auto bytes = compact_atlas ? TerrainAtlas::kStaging : 2ull * range.size_bytes;
+    if (PrepareExportStaging(snapshot, bytes)) {
+      // The previous job may still be reading the slot until preparation returns.
+      snapshot.compact_atlas = compact_atlas;
       snapshot_recorded = true;
       snapshot.submission = GetCurrentSubmission();
       ++stats.snapshot_count;
       shared_memory_->Use(VulkanSharedMemory::Usage::kRead);
       SubmitBarriers(true);
-      VkBufferCopy before{};
-      before.srcOffset = VkDeviceSize(range.base_address_dwords) << 2;
-      before.dstOffset = range.size_bytes;
-      before.size = range.size_bytes;
-      deferred_command_buffer_.CmdVkCopyBuffer(shared_memory_->GetBuffer(), snapshot.buffer, 1, &before);
+      VkBufferCopy before[2]{};
+      if (compact_atlas) {
+        TerrainAtlas::Regions(before, range.base_address_dwords << 2, true);
+      } else {
+        before[0].srcOffset = VkDeviceSize(range.base_address_dwords) << 2;
+        before[0].dstOffset = range.size_bytes;
+        before[0].size = range.size_bytes;
+      }
+      deferred_command_buffer_.CmdVkCopyBuffer(shared_memory_->GetBuffer(), snapshot.buffer,
+                                               compact_atlas ? 2 : 1, before);
     } else {
       REXGPU_ERROR("Unable to capture pre-draw export data, leaving stream GPU-resident");
     }
@@ -4511,7 +4552,9 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size,
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
   const VkDevice device = vulkan_device->GetDevice();
 
-  const VkDeviceSize transfer_size = snapshot ? 2ull * total_size : total_size;
+  const bool compact_atlas = snapshot && snapshot->compact_atlas;
+  const VkDeviceSize transfer_size = compact_atlas ? TerrainAtlas::kStaging
+                                                   : (snapshot ? 2ull * total_size : total_size);
   auto& allocation = snapshot ? *snapshot : (queued ? *queued : export_staging_);
   if (!snapshot && !PrepareExportStaging(allocation, transfer_size)) {
     REXGPU_ERROR("Failed to prepare Vulkan memexport staging");
@@ -4528,15 +4571,21 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size,
   shared_memory_->Use(VulkanSharedMemory::Usage::kRead);
   SubmitBarriers(true);
 
-  u32 readback_offset = 0;
-  for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
-    VkBufferCopy readback_region = {};
-    readback_region.srcOffset = memexport_range.base_address_dwords << 2;
-    readback_region.dstOffset = readback_offset;
-    readback_region.size = memexport_range.size_bytes;
-    deferred_command_buffer_.CmdVkCopyBuffer(shared_memory_->GetBuffer(), readback_buffer, 1,
-                                             &readback_region);
-    readback_offset += memexport_range.size_bytes;
+  if (compact_atlas) {
+    VkBufferCopy after[2]{};
+    TerrainAtlas::Regions(after, memexport_ranges_.front().base_address_dwords << 2, false);
+    deferred_command_buffer_.CmdVkCopyBuffer(shared_memory_->GetBuffer(), readback_buffer, 2, after);
+  } else {
+    u32 readback_offset = 0;
+    for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
+      VkBufferCopy readback_region = {};
+      readback_region.srcOffset = memexport_range.base_address_dwords << 2;
+      readback_region.dstOffset = readback_offset;
+      readback_region.size = memexport_range.size_bytes;
+      deferred_command_buffer_.CmdVkCopyBuffer(shared_memory_->GetBuffer(), readback_buffer, 1,
+                                               &readback_region);
+      readback_offset += memexport_range.size_bytes;
+    }
   }
   PushBufferMemoryBarrier(readback_buffer, 0, transfer_size, VK_PIPELINE_STAGE_TRANSFER_BIT,
                           VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -4547,7 +4596,12 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size,
     if (!EndSubmission(false) || submissions_in_flight_fences_.empty() ||
         allocation.submission != GetCurrentSubmission() - 1) return false;
     const u32 address = memexport_ranges_.front().base_address_dwords << 2;
-    RecordExportCopy(address, total_size, false);
+    if (compact_atlas) {
+      RecordExportCopy(address, TerrainAtlas::kBand, false);
+      RecordExportCopy(address + TerrainAtlas::kStride, TerrainAtlas::kBand, false);
+    } else {
+      RecordExportCopy(address, total_size, false);
+    }
     if (!marker_worker_.joinable()) {
       marker_worker_ = std::thread(&VulkanCommandProcessor::RunMarkerWorker, this);
     }

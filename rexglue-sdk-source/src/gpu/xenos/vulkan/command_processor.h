@@ -467,6 +467,7 @@ class VulkanCommandProcessor : public CommandProcessor {
   void ClearTransientDescriptorPools();
   bool IssueCopyReadbackResolvePath();
   struct ExportSnapshot {
+    bool compact_atlas = false;
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
     u32 memory_type = UINT32_MAX;
