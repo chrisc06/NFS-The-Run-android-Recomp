@@ -102,7 +102,32 @@ static void CheckProjections() {
   std::puts("131072 six-plane projections passed");
 }
 
+static void CheckCompactDistance() {
+  struct Matrix {
+    Vector v107, v108, v109, v110, v111, v112, v113, v114, v115, v116;
+    Vector v117, v118, v119, v120, v121, v122, v123, v124, v126;
+  } c{};
+  // Big-endian packed position (1, -2, 3). The fourth word is scale.
+  std::uint8_t record[] = {0x3c, 0, 0xc0, 0, 0x42, 0, 0x7c, 0};
+  c.v124.f32[0] = 2;
+  c.v119.f32[0] = 3;
+  c.v114.f32[0] = 4;
+  c.v121.f32[0] = 3;
+  c.v126.f32[0] = 1;
+  c.v107.f32[0] = 999;  // w is not part of the squared distance.
+  c.v107.f32[3] = 4;
+  // (2 + 3 - 4)^2 + (-6)^2 + 12^2 = 181.
+  nfs::visibility::CompactDistance distance(c);
+  assert(vgetq_lane_f32(distance.Squared(record), 0) == 181);
+  assert(distance.Reject(record));
+  c.v108.f32[2] = 181;
+  assert(!nfs::visibility::CompactDistance(c).Reject(record));
+  c.v108.u32[2] = 0x7fc00000;
+  assert(!nfs::visibility::CompactDistance(c).Reject(record));
+}
+
 int main() {
+  CheckCompactDistance();
   CheckProjections();
   CheckMasks();
   CheckPacked();

@@ -1449,7 +1449,7 @@ diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.55.cpp b/pc/generated/nfs_
  loc_831C3BB0:
  	// vmulfp128 v11,v124,v12
  	ctx.fpscr.SetFlushMode(ctx.vscr.nj);
-@@ -12810,8 +12835,13 @@
+@@ -12810,8 +12835,28 @@
  	// vmsum3fp128 v10,v10,v10
  	simde_mm_store_ps(ctx.v10.f32, simde_mm_dp_ps(simde_mm_load_ps(ctx.v10.f32), simde_mm_load_ps(ctx.v10.f32), 0xEF));
  	// vcmpgtfp128. v8,v10,v108
@@ -1461,9 +1461,24 @@ diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.55.cpp b/pc/generated/nfs_
  	ctx.cr6.SetFromMask(simde_mm_load_ps(ctx.v8.f32), 0xF);
 +#endif
  	// blt cr6,0x831c3f24
++#if defined(__ANDROID__) && defined(__aarch64__)
++    // After a compact record fails the distance test, nearby records often
++    // fail too. Keep the final iteration and every potential survivor in
++    // the original loop so it rebuilds all temporary registers.
++    if (ctx.cr6.lt && ctx.r26.u32 && ctx.r24.u64 == 8 && ctx.r16.s32 > 1) {
++      const nfs::visibility::CompactDistance distance(ctx);
++      while (ctx.r16.s32 > 1 && nfs::visibility::Contiguous<8>(ctx.r30.u32) &&
++             (REX_LOAD_U8(ctx.r28.u32 + 122) & 0x80) &&
++             distance.Reject(REX_RAW_ADDR(ctx.r30.u32))) {
++        ctx.r30.u64 += 8;
++        ctx.r14.u64 += 8;
++        --ctx.r16.u64;
++      }
++    }
++#endif
  	if (ctx.cr6.lt) goto loc_831C3F24;
  	// lhz r6,148(r31)
-@@ -12876,8 +12906,13 @@
+@@ -12876,8 +12921,13 @@
  	simde_mm_store_si128((simde__m128i*)ctx.v8.u8, simde_mm_shuffle_epi8(simde_mm_load_si128((simde__m128i*)REX_RAW_ADDR(ea)), simde_mm_load_si128((simde__m128i*)kVectorMaskL)));
  	// vcmpgtfp. v8,v10,v8
  	ctx.fpscr.SetFlushMode(ctx.vscr.nj);
@@ -1477,7 +1492,7 @@ diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.55.cpp b/pc/generated/nfs_
  	// blt cr6,0x831c3d6c
  	if (ctx.cr6.lt) goto loc_831C3D6C;
  	// lbz r9,128(r3)
-@@ -12922,6 +12957,21 @@
+@@ -12922,6 +12972,21 @@
  	simde_mm_store_si128((simde__m128i*)ctx.v2.u8, simde_mm_shuffle_epi8(simde_mm_load_si128((simde__m128i*)REX_RAW_ADDR(ea)), simde_mm_load_si128((simde__m128i*)kVectorMaskL)));
  	// addi r9,r1,112
  	ctx.r9.s64 = ctx.r1.s64 + 112;
@@ -1499,7 +1514,7 @@ diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.55.cpp b/pc/generated/nfs_
  	// vmsum4fp128 v7,v7,v8
  	simde_mm_store_ps(ctx.v7.f32, simde_mm_dp_ps(simde_mm_load_ps(ctx.v7.f32), simde_mm_load_ps(ctx.v8.f32), 0xFF));
  	// lvx128 v31,r11,r8
-@@ -12946,6 +12996,22 @@
+@@ -12946,6 +13011,22 @@
  	ctx.r4.u64 = REX_STACK_LOAD_U32(ctx.r1.u32 + 84);
  	// vmsum4fp128 v8,v1,v8
  	simde_mm_store_ps(ctx.v8.f32, simde_mm_dp_ps(simde_mm_load_ps(ctx.v1.f32), simde_mm_load_ps(ctx.v8.f32), 0xFF));
@@ -1522,7 +1537,7 @@ diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.55.cpp b/pc/generated/nfs_
  	// vmaxfp v7,v7,v3
  	simde_mm_store_ps(ctx.v7.f32, simde_mm_max_ps(simde_mm_load_ps(ctx.v7.f32), simde_mm_load_ps(ctx.v3.f32)));
  	// vmaxfp v4,v2,v4
-@@ -12970,6 +13036,7 @@
+@@ -12970,6 +13051,7 @@
  	REX_STORE_U32(ea, ctx.v8.u32[3 - ((ea & 0xF) >> 2)]);
  	// lwz r9,112(r1)
  	ctx.r9.u64 = REX_STACK_LOAD_U32(ctx.r1.u32 + 112);

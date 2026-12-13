@@ -30,6 +30,40 @@ using vectors::Greater;
 using vectors::GreaterEqual;
 using vectors::Max;
 
+// For compact records, only the translation column of the transformed
+// matrix is needed for the distance test. Pack the four rows into lanes.
+// The full transform uses separate multiplies and adds, including w.
+struct CompactDistance {
+  float32x4_t x, y, z, offset, camera, limit;
+
+  template <class Context>
+  explicit CompactDistance(const Context& c) {
+    x = {c.v112.f32[0], c.v116.f32[0], c.v120.f32[0], c.v124.f32[0]};
+    y = {c.v111.f32[0], c.v115.f32[0], c.v119.f32[0], c.v123.f32[0]};
+    z = {c.v110.f32[0], c.v114.f32[0], c.v118.f32[0], c.v122.f32[0]};
+    offset = {c.v109.f32[0], c.v113.f32[0], c.v117.f32[0], c.v121.f32[0]};
+    offset = vmulq_n_f32(offset, c.v126.f32[0]);
+    camera = vld1q_f32(c.v107.f32);
+    limit = vld1q_f32(c.v108.f32);
+  }
+
+  float32x4_t Squared(const uint8_t* src) const {
+#pragma clang fp contract(off)
+    const auto p = vreinterpretq_f32_u32(LoadPacked(src));
+    auto t = vmulq_laneq_f32(x, p, 3);
+    t = vaddq_f32(vmulq_laneq_f32(y, p, 2), t);
+    t = vaddq_f32(vmulq_laneq_f32(z, p, 1), t);
+    auto delta = vsubq_f32(vaddq_f32(offset, t), camera);
+    // DPPS 0xEF discards lane zero before the pairwise reduction.
+    auto squares = vsetq_lane_f32(0, vmulq_f32(delta, delta), 0);
+    return vdupq_n_f32(vaddvq_f32(squares));
+  }
+
+  bool Reject(const uint8_t* src) const {
+    return vminvq_u32(Greater(Squared(src), limit)) != 0;
+  }
+};
+
 // vcmpgtfp produces either all ones or zero per lane. CR6 only needs
 // all/none, so there is no need to build the four-bit SSE movemask.
 template <class CR>
