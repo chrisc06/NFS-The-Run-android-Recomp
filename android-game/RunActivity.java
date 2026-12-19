@@ -301,6 +301,11 @@ public final class RunActivity extends SDLActivity {
                     testedDevice && getIntent().getBooleanExtra("vectorCompare", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_COPY_BLOCKS",
                     testedDevice && getIntent().getBooleanExtra("copyBlocks", true) ? "1" : "0", true);
+            android.system.Os.setenv("NFS_SCALAR_COPY",
+                    testedDevice && getIntent().getBooleanExtra("scalarCopy", false) ? "1" : "0", true);
+            android.system.Os.setenv("NFS_FRAME_PACING_60",
+                    testedDevice && getIntent().getIntExtra("frameLimit", 60) == 60
+                    && getIntent().getBooleanExtra("pacing60", true) ? "1" : "0", true);
             android.system.Os.setenv("NFS_MIX_BLOCKS",
                     testedDevice && getIntent().getBooleanExtra("mixBlocks", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_STEREO_RAMP",
@@ -375,6 +380,8 @@ public final class RunActivity extends SDLActivity {
             "--gpu.vulkan.queue_transfer_exports="+getIntent().getBooleanExtra("queueTransfers",testedDevice),
             "--gpu.vulkan.reuse_texture_sets="+getIntent().getBooleanExtra("reuseTextureSets",false),
             "--gpu.vulkan.dynamic_constants="+getIntent().getBooleanExtra("dynamicConstants",false),
+            "--gpu.frame_limit="+getIntent().getIntExtra("frameLimit",testedDevice?60:0),
+            "--gpu.vblank_rate="+getIntent().getIntExtra("vblankRate",testedDevice?120:0),
             "--gpu.vulkan.profile_exports="+getIntent().getBooleanExtra("profileExports",false),
             "--gpu.vulkan.profile_render_passes="+getIntent().getBooleanExtra("profilePasses",false),
             "--gpu.vulkan.dynamic_rendering=false","--gpu.vulkan.pipeline_creation_threads=2","--gpu.vulkan.async_skip_incomplete_frames=false",

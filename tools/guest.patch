@@ -23,6 +23,24 @@ diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.111.cpp b/pc/generated/nfs
 +    if (ctx.cr6.lt) wait.Poll(ctx.r10.u32 - ctx.r11.u32);
 +#endif
  	if (ctx.cr6.lt) goto loc_82CBE0B8;
+diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.117.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.117.cpp
+--- a/pc/generated/nfs_main/nfs_the_run_recomp.117.cpp
++++ b/pc/generated/nfs_main/nfs_the_run_recomp.117.cpp
+@@ -1 +1,4 @@
++#if defined(__ANDROID__)
++#include "src/frame_pacing.h"
++#endif
+ #include "nfs_the_run_funcs.117.h"
+@@ -19328,2 +19331,9 @@
+ 	ctx.r11.u64 = REX_LOAD_U32(ctx.r3.u32 + 40);
++#if defined(__ANDROID__)
++	// Time-scale changes rebase the tick count using this multiplier. The
++	// uncalibrated console fallback returns seconds per tick instead.
++	if (nfs::pacing::UseElapsedTime(ctx.r11.u32, REX_LOAD_U32(ctx.r3.u32 + 48),
++	                                ctx.f0.f64, REX_LOAD_U8(ctx.r9.u32 + 62),
++	                                nfs::pacing::Enabled())) return;
++#endif
+ 	// cmpwi cr6,r11,2
 diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.118.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.118.cpp
 --- a/pc/generated/nfs_main/nfs_the_run_recomp.118.cpp
 +++ b/pc/generated/nfs_main/nfs_the_run_recomp.118.cpp
@@ -97,6 +115,52 @@ diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.121.cpp b/pc/generated/nfs
 +#endif
  loc_82FB6360:
  	// lvrx128 v54,r9,r10
+diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.126.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.126.cpp
+--- a/pc/generated/nfs_main/nfs_the_run_recomp.126.cpp
++++ b/pc/generated/nfs_main/nfs_the_run_recomp.126.cpp
+@@ -1 +1,4 @@
++#if defined(__ANDROID__)
++#include "src/frame_pacing.h"
++#endif
+ #include "nfs_the_run_funcs.126.h"
+@@ -548,2 +551,7 @@
+ 	ctx.f23.f64 = f64(temp.f32);
++#if defined(__ANDROID__)
++	const bool variable_step = nfs::pacing::UseElapsedTime(
++	    REX_LOAD_U32(ctx.r31.u32 + 40), REX_LOAD_U32(ctx.r31.u32 + 48),
++	    ctx.f0.f64, REX_LOAD_U8(ctx.r28.u32 + 62), nfs::pacing::Enabled());
++#endif
+ 	// beq cr6,0x82cfc8fc
+@@ -795,2 +803,10 @@
+ loc_82CFC714:
++#if defined(__ANDROID__)
++	// The console path first waits for two display callbacks. Retain the
++	// 30 Hz multiplier in f24 and use the game's variable-rate wait instead.
++	if (variable_step) {
++		ctx.f30.f64 = 1.0 / 60.0;
++		goto loc_82CFC764;
++	}
++#endif
+ 	// bl 0x82cb71b8
+@@ -1107,2 +1123,5 @@
+ 	ctx.r11.u64 = REX_LOAD_U8(ctx.r11.u32 + 62);
++#if defined(__ANDROID__)
++	if (variable_step) ctx.r11.u64 = 0;
++#endif
+ 	// cmplwi r11,0
+@@ -1256,2 +1275,6 @@
+ 	ctx.f12.u64 = REX_LOAD_U64(ctx.r31.u32 + 88);
++#if defined(__ANDROID__)
++	nfs::pacing::Sample(ctx.r31.u32, REX_LOAD_U32(ctx.r31.u32 + 52), ctx.f12.f64,
++	                    ctx.f24.f64, REX_LOAD_U32(ctx.r31.u32 + 40), variable_step);
++#endif
+ 	// fadd f0,f12,f0
+@@ -1262,2 +1285,5 @@
+ 	ctx.r11.u64 = REX_LOAD_U8(ctx.r11.u32 + 62);
++#if defined(__ANDROID__)
++	if (variable_step) ctx.r11.u64 = 0;
++#endif
+ 	// cmplwi r11,0
 diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.13.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.13.cpp
 --- a/pc/generated/nfs_main/nfs_the_run_recomp.13.cpp
 +++ b/pc/generated/nfs_main/nfs_the_run_recomp.13.cpp
@@ -506,6 +570,127 @@ diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.30.cpp b/pc/generated/nfs_
  	ctx.lr = 0x82D447C0;
  	REX_CALL_INDIRECT_FUNC(ctx.ctr.u32);
  loc_82D447C0:
+diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.36.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.36.cpp
+--- a/pc/generated/nfs_main/nfs_the_run_recomp.36.cpp
++++ b/pc/generated/nfs_main/nfs_the_run_recomp.36.cpp
+@@ -1,3 +1,6 @@
++#if defined(__ANDROID__) && defined(__aarch64__)
++#include "src/scalar_copy.h"
++#endif
+ #include "nfs_the_run_funcs.36.h"
+ 
+ DEFINE_REX_FUNC(sub_82CB13A8) {
+@@ -22522,7 +22525,20 @@
+ 	return;
+ }
+ 
++#if defined(__ANDROID__) && defined(__aarch64__)
++// Keep the original loop body free of prefix checks for small transfers,
++// overlapping ranges and exact one- or two-block copies.
++template <bool use_native>
++REX_RECOMPILED_CODE_SECTION __attribute__((noinline)) static REX_FUNC(NfsScalarCopyBody) {
++  const auto copy_prefix = [&](u32 width, u32 group) __attribute__((always_inline)) {
++    if constexpr (use_native) {
++      nfs::copy::ScalarPrefix(ctx, width, group, [&](u32 addr) { return REX_RAW_ADDR(addr); });
++    }
++  };
++#else
+ DEFINE_REX_FUNC(sub_83606F00) {
++  const auto copy_prefix = [](u32, u32) {};
++#endif
+ 	REX_FUNC_PROLOGUE();
+ 	u32 ea{};
+ 	// std r3,-8(r1)
+@@ -22616,6 +22632,7 @@
+ 	if (ctx.cr1.eq) goto loc_83606FB0;
+ 	// mtctr r7
+ 	ctx.ctr.u64 = ctx.r7.u64;
++  copy_prefix(8, 8);
+ loc_83606FA4:
+ 	// ldu r7,8(r4)
+ 	ea = 8 + ctx.r4.u32;
+@@ -22712,6 +22729,7 @@
+ 	ctx.r5.u64 = ctx.r5.u64 - ctx.r6.u64;
+ 	// mtctr r7
+ 	ctx.ctr.u64 = ctx.r7.u64;
++  copy_prefix(8, 8);
+ loc_83607040:
+ 	// ldu r7,8(r4)
+ 	ea = 8 + ctx.r4.u32;
+@@ -22766,6 +22784,7 @@
+ 	ctx.r12.u64 = ctx.r3.u64 + ctx.r5.u64;
+ 	// mtctr r6
+ 	ctx.ctr.u64 = ctx.r6.u64;
++  copy_prefix(8, 128);
+ loc_8360709C:
+ 	// ld r6,8(r4)
+ 	ctx.r6.u64 = REX_LOAD_U64(ctx.r4.u32 + 8);
+@@ -22880,6 +22899,7 @@
+ 	if (ctx.cr1.eq) goto loc_8360717C;
+ 	// mtctr r7
+ 	ctx.ctr.u64 = ctx.r7.u64;
++  copy_prefix(4, 4);
+ loc_83607170:
+ 	// lwzu r7,4(r4)
+ 	ea = 4 + ctx.r4.u32;
+@@ -22936,6 +22956,7 @@
+ 	ctx.r5.u64 = ctx.r5.u64 - ctx.r6.u64;
+ 	// mtctr r7
+ 	ctx.ctr.u64 = ctx.r7.u64;
++  copy_prefix(4, 4);
+ loc_836071C0:
+ 	// lwzu r7,4(r4)
+ 	ea = 4 + ctx.r4.u32;
+@@ -22990,6 +23011,7 @@
+ 	ctx.r12.u64 = ctx.r3.u64 + ctx.r5.u64;
+ 	// mtctr r6
+ 	ctx.ctr.u64 = ctx.r6.u64;
++  copy_prefix(4, 128);
+ loc_8360721C:
+ 	// li r6,8
+ 	ctx.r6.s64 = 8;
+@@ -23061,6 +23083,7 @@
+ 	ctx.ctr.u64 = ctx.r6.u64;
+ 	// beq 0x836072a4
+ 	if (ctx.cr0.eq) goto loc_836072A4;
++  copy_prefix(1, 1);
+ loc_83607298:
+ 	// lbzu r6,1(r4)
+ 	ea = 1 + ctx.r4.u32;
+@@ -23094,6 +23117,7 @@
+ 	ctx.r5.u64 = ctx.r5.u64 - ctx.r6.u64;
+ 	// mtctr r6
+ 	ctx.ctr.u64 = ctx.r6.u64;
++  copy_prefix(1, 1);
+ loc_836072C8:
+ 	// lbzu r6,1(r4)
+ 	ea = 1 + ctx.r4.u32;
+@@ -23148,6 +23172,7 @@
+ 	ctx.r12.u64 = ctx.r3.u64 + ctx.r5.u64;
+ 	// mtctr r6
+ 	ctx.ctr.u64 = ctx.r6.u64;
++  copy_prefix(1, 128);
+ loc_83607324:
+ 	// li r6,32
+ 	ctx.r6.s64 = 32;
+@@ -23203,6 +23228,17 @@
+ 	// b 0x83607288
+ 	goto loc_83607288;
+ }
++
++#if defined(__ANDROID__) && defined(__aarch64__)
++DEFINE_REX_FUNC(sub_83606F00) {
++  const u32 size = ctx.r5.u32;
++  if (nfs::copy::ScalarSizeCandidate(size) && nfs::copy::ScalarCopyEnabled() &&
++      nfs::copy::CanCopyScalar(ctx.r3.u32, ctx.r4.u32, size)) {
++    return NfsScalarCopyBody<true>(ctx, base);
++  }
++  return NfsScalarCopyBody<false>(ctx, base);
++}
++#endif
+ 
+ DEFINE_REX_FUNC(sub_8363F5E0) {
+ 	REX_FUNC_PROLOGUE();
 diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.62.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.62.cpp
 --- a/pc/generated/nfs_main/nfs_the_run_recomp.62.cpp
 +++ b/pc/generated/nfs_main/nfs_the_run_recomp.62.cpp
