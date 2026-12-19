@@ -5796,7 +5796,9 @@ bool VulkanRenderTargetCache::TryFusedResolve(const draw_state::ResolveRequest& 
   const auto& dest = info.copy_dest_info;
   const auto& coords = info.copy_dest_coordinate_info;
   const auto& edram = depth ? info.depth_edram_info : info.color_edram_info;
-  const auto color_format = static_cast<xenos::ColorRenderTargetFormat>(edram.format);
+  // Match the storage key even when the draw used the 16-bit blending alias.
+  const auto color_format = xenos::GetStorageColorFormat(
+      static_cast<xenos::ColorRenderTargetFormat>(edram.format));
   const bool post = !depth && edram.format_is_64bpp;
   const bool hdr = !depth && !post &&
                    color_format == xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT;
