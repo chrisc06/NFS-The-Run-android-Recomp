@@ -169,6 +169,9 @@ class VulkanPresenter final : public Presenter {
   PaintResult DriverPaintAndPresent(bool execute_ui_drawers) override;
 
  private:
+  void SubmitGuestOutputRefreshFence();
+  bool DrainDeferredGuestOutputRefreshes();
+
   class GuestOutputImage : public rex::NonCopyable {
     struct Key {};
 
@@ -429,6 +432,11 @@ class VulkanPresenter final : public Presenter {
   u64 guest_output_image_next_version_ = 0;
   std::array<GuestOutputImageInstance, kGuestOutputMailboxSize> guest_output_images_;
   VulkanSubmissionTracker guest_output_image_refresher_submission_tracker_;
+#if REX_PLATFORM_ANDROID
+  bool defer_refresh_fence_ = false;
+#else
+  static constexpr bool defer_refresh_fence_ = false;
+#endif
 
   /** UI submission tracker whose submission index may be given to UI drawers. UI thread only. */
   VulkanSubmissionTracker ui_submission_tracker_;

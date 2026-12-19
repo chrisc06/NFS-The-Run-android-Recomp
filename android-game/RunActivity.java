@@ -310,6 +310,8 @@ public final class RunActivity extends SDLActivity {
                     testedDevice && getIntent().getBooleanExtra("variableDt", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_FRAME_IDLE",
                     testedDevice && getIntent().getBooleanExtra("frameIdle", false) ? "1" : "0", true);
+            android.system.Os.setenv("NFS_DEFER_REFRESH_FENCE",
+                    testedDevice && getIntent().getBooleanExtra("deferRefreshFence", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_MIX_BLOCKS",
                     testedDevice && getIntent().getBooleanExtra("mixBlocks", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_STEREO_RAMP",

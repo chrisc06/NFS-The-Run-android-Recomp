@@ -4,6 +4,7 @@
 #endif
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 /**
  ******************************************************************************
  * Xenia : Xbox 360 Emulator Research Project                                 *
@@ -111,6 +112,9 @@ VulkanPresenter::~VulkanPresenter() {
   paint_context_.DestroySwapchainAndVulkanSurface();
 
   ui_submission_tracker_.Shutdown();
+  if (defer_refresh_fence_) {
+    DrainDeferredGuestOutputRefreshes();
+  }
   guest_output_image_refresher_submission_tracker_.Shutdown();
 
   const VulkanDevice::Functions& dfn = vulkan_device_->GetFunctions();
@@ -580,8 +584,14 @@ bool VulkanPresenter::DriverRefreshGuestOutput(
   GuestOutputImageInstance& image_instance = guest_output_images_[mailbox_index];
   if (image_instance.image && (image_instance.image->GetExtent().width != frontbuffer_width ||
                                image_instance.image->GetExtent().height != frontbuffer_height)) {
-    guest_output_image_refresher_submission_tracker_.AwaitSubmissionCompletion(
-        image_instance.last_refresher_submission);
+    if (defer_refresh_fence_) {
+      if (image_instance.last_refresher_submission && !DrainDeferredGuestOutputRefreshes()) {
+        return false;
+      }
+    } else {
+      guest_output_image_refresher_submission_tracker_.AwaitSubmissionCompletion(
+          image_instance.last_refresher_submission);
+    }
     image_instance.image.reset();
   }
   if (!image_instance.image) {
@@ -603,7 +613,15 @@ bool VulkanPresenter::DriverRefreshGuestOutput(
   // The refresher may have submitted commands using the image even on failure.
   image_instance.last_refresher_submission =
       guest_output_image_refresher_submission_tracker_.GetCurrentSubmission();
-  // The fence is signaled here, as a vkQueueSubmit fence signal covers all earlier commands.
+  if (!defer_refresh_fence_) {
+    SubmitGuestOutputRefreshFence();
+  }
+  return refresher_succeeded;
+}
+
+void VulkanPresenter::SubmitGuestOutputRefreshFence() {
+  // The refresher contract requires graphics/compute queue 0. Its fence covers
+  // earlier refreshes on this queue, including callbacks that returned false.
   const VulkanDevice::Functions& dfn = vulkan_device_->GetFunctions();
   {
     VulkanSubmissionTracker::FenceAcquisition fence_acquisition(
@@ -615,8 +633,32 @@ bool VulkanPresenter::DriverRefreshGuestOutput(
       fence_acquisition.MarkFenceSignalFailed();
     }
   }
+}
 
-  return refresher_succeeded;
+bool VulkanPresenter::DrainDeferredGuestOutputRefreshes() {
+  // Only the refresh thread replaces mailbox images. Painting keeps separate
+  // references and fences. Never use a present-queue wait as a refresh fence.
+  if (std::none_of(guest_output_images_.begin(), guest_output_images_.end(),
+                   [](const auto& image) { return image.last_refresher_submission != 0; })) {
+    return true;
+  }
+  const u64 target = guest_output_image_refresher_submission_tracker_.GetCurrentSubmission();
+  SubmitGuestOutputRefreshFence();
+  // Release the queue lock before blocking on the submitted fence.
+  if (!guest_output_image_refresher_submission_tracker_.AwaitSubmissionCompletion(target)) {
+    // Creating, submitting or waiting for the fence failed. Don't release a
+    // mailbox image on resize unless queue completion can be established.
+    const auto queue =
+        vulkan_device_->AcquireQueue(vulkan_device_->GetQueueFamilyGraphicsCompute(), 0);
+    if (vulkan_device_->GetFunctions().vkQueueWaitIdle(queue.GetQueue()) != VK_SUCCESS) {
+      REXUI_ERROR("VulkanPresenter: Failed to drain guest output refreshes");
+      return false;
+    }
+  }
+  for (auto& image : guest_output_images_) {
+    image.last_refresher_submission = 0;
+  }
+  return true;
 }
 
 VkSwapchainKHR VulkanPresenter::PaintContext::CreateSwapchainForVulkanSurface(
@@ -1463,6 +1505,10 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
 }
 
 bool VulkanPresenter::InitializeSurfaceIndependent() {
+#if REX_PLATFORM_ANDROID
+  const char* defer = std::getenv("NFS_DEFER_REFRESH_FENCE");
+  defer_refresh_fence_ = defer && defer[0] == '1' && !defer[1];
+#endif
   const VulkanDevice::Functions& dfn = vulkan_device_->GetFunctions();
   const VkDevice device = vulkan_device_->GetDevice();
 
