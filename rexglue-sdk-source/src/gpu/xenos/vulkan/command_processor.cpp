@@ -49,6 +49,7 @@
 #include "gpu/xenos/vulkan/export_batch.h"
 #include "gpu/xenos/vulkan/export_delta.h"
 #include "gpu/xenos/vulkan/float_constants.h"
+#include "gpu/xenos/vulkan/shadow_resolve.h"
 #include "gpu/xenos/vulkan/terrain_atlas.h"
 #include "gpu/xenos/vulkan/terrain_mask.h"
 #include "gpu/xenos/physical_memory.h"
@@ -753,6 +754,9 @@ const VkDescriptorPoolSize VulkanCommandProcessor::kDescriptorPoolSizeUniformBuf
 const VkDescriptorPoolSize VulkanCommandProcessor::kDescriptorPoolSizeStorageBuffer = {
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 * kLinkedTypeDescriptorPoolSetCount};
 
+const VkDescriptorPoolSize VulkanCommandProcessor::kDescriptorPoolSizeStorageImage = {
+    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1024};
+
 // 2x descriptors for texture images because of unsigned and signed bindings.
 const VkDescriptorPoolSize VulkanCommandProcessor::kDescriptorPoolSizeTextures[2] = {
     {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 2 * kLinkedTypeDescriptorPoolSetCount},
@@ -773,6 +777,10 @@ VulkanCommandProcessor::VulkanCommandProcessor(VulkanXenosGraphicsDriver* graphi
           static_cast<const gpu::vulkan::VulkanProvider*>(graphics_system->GetProvider())
               ->GetVulkanDevice(),
           &kDescriptorPoolSizeStorageBuffer, 1, kLinkedTypeDescriptorPoolSetCount),
+      transient_descriptor_allocator_storage_image_(
+          static_cast<const gpu::vulkan::VulkanProvider*>(graphics_system->GetProvider())
+              ->GetVulkanDevice(),
+          &kDescriptorPoolSizeStorageImage, 1, 1024),
       transient_descriptor_allocator_textures_(
           static_cast<const gpu::vulkan::VulkanProvider*>(graphics_system->GetProvider())
               ->GetVulkanDevice(),
@@ -1025,6 +1033,19 @@ bool VulkanCommandProcessor::SetupContext() {
     REXGPU_FAIL(false,
                 "Failed to create a Vulkan descriptor set layout for 2 storage "
                 "buffers bound to the compute shader");
+  }
+  if (shadow::Enabled()) {
+    // Failure of the optional layout must leave the normal resolve path usable.
+    auto binding = descriptor_set_layout_binding_transient;
+    binding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    auto create_info = descriptor_set_layout_create_info;
+    create_info.bindingCount = 1;
+    create_info.pBindings = &binding;
+    VkDescriptorSetLayout layout = VK_NULL_HANDLE;
+    if (dfn.vkCreateDescriptorSetLayout(device, &create_info, nullptr, &layout) == VK_SUCCESS) {
+      descriptor_set_layouts_single_transient_[static_cast<size_t>(
+          SingleTransientDescriptorLayout::kStorageImageCompute)] = layout;
+    }
   }
 
   shared_memory_ = std::make_unique<VulkanSharedMemory>(*this, physical_memory_, write_watch_,
@@ -3525,12 +3546,19 @@ VkDescriptorSet VulkanCommandProcessor::AllocateSingleTransientDescriptor(
     bool is_storage_buffer =
         transient_descriptor_layout == SingleTransientDescriptorLayout::kStorageBufferCompute ||
         transient_descriptor_layout == SingleTransientDescriptorLayout::kStorageBufferPairCompute;
+    bool is_storage_image =
+        transient_descriptor_layout == SingleTransientDescriptorLayout::kStorageImageCompute;
     gpu::vulkan::LinkedTypeDescriptorSetAllocator& transient_descriptor_allocator =
-        is_storage_buffer ? transient_descriptor_allocator_storage_buffer_
-                          : transient_descriptor_allocator_uniform_buffer_;
+        is_storage_image
+            ? transient_descriptor_allocator_storage_image_
+            : (is_storage_buffer ? transient_descriptor_allocator_storage_buffer_
+                                 : transient_descriptor_allocator_uniform_buffer_);
     VkDescriptorPoolSize descriptor_count;
     descriptor_count.type =
-        is_storage_buffer ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        is_storage_image
+            ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
+            : (is_storage_buffer ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER
+                                 : VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
     descriptor_count.descriptorCount =
         transient_descriptor_layout == SingleTransientDescriptorLayout::kStorageBufferPairCompute
             ? 2
@@ -6390,6 +6418,7 @@ void VulkanCommandProcessor::ClearTransientDescriptorPools() {
   }
   single_transient_descriptors_used_.clear();
   transient_descriptor_allocator_storage_buffer_.Reset();
+  transient_descriptor_allocator_storage_image_.Reset();
   if (dynamic_constants_) {
     dynamic_constants_->cache.Reset();
     dynamic_constants_->allocator.Reset();

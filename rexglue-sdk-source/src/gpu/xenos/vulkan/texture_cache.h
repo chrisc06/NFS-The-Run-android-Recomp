@@ -138,6 +138,11 @@ class VulkanTextureCache final : public TextureCache {
   VkBuffer GetScaledResolveBuffer() const { return scaled_resolve_buffer_; }
   void UseScaledResolveBufferForRead();
   void UseScaledResolveBufferForWrite(u64 written_start_scaled, u64 written_length_scaled);
+  struct ShadowWrite {
+    VkImageView view = VK_NULL_HANDLE;
+    Texture* texture = nullptr;
+  };
+  ShadowWrite BeginShadowWrite(u32 base, u32 endian);
 
  protected:
   bool IsSignedVersionSeparateForFormat(TextureKey key) const override;
@@ -190,6 +195,7 @@ class VulkanTextureCache final : public TextureCache {
     enum class Usage : u8 {
       kUndefined,
       kTransferDestination,
+      kComputeWrite,
       kGuestShaderSampled,
       kSwapSampled,
     };
@@ -207,6 +213,8 @@ class VulkanTextureCache final : public TextureCache {
     ~VulkanTexture();
 
     VkImage GetImage() const { return image_; }
+    bool shadow_storage = false;
+    bool shadow_overlap = false;
     bool IsUnused() const { return usage_ == Usage::kUndefined; }
 
     /**
@@ -330,6 +338,10 @@ class VulkanTextureCache final : public TextureCache {
                                   VkAccessFlags& access_mask_out, bool write) const;
 
   xenos::ClampMode NormalizeClampMode(xenos::ClampMode clamp_mode) const;
+
+  bool shadow_storage_supported_ = false;
+  // Include non-depth images and mip tails so an aliased range falls back to RAM.
+  std::vector<VulkanTexture*> shadow_overlaps_;
 
   VulkanCommandProcessor& command_processor_;
   VkPipelineStageFlags guest_shader_pipeline_stages_;
