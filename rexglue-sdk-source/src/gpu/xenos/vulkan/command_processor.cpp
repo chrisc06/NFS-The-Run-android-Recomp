@@ -50,6 +50,7 @@
 #include "gpu/xenos/vulkan/export_delta.h"
 #include "gpu/xenos/vulkan/float_constants.h"
 #include "gpu/xenos/vulkan/scene_color_resolve.h"
+#include "gpu/xenos/vulkan/scene_reload.h"
 #include "gpu/xenos/vulkan/shadow_resolve.h"
 #include "gpu/xenos/vulkan/terrain_atlas.h"
 #include "gpu/xenos/vulkan/terrain_mask.h"
@@ -1035,7 +1036,7 @@ bool VulkanCommandProcessor::SetupContext() {
                 "Failed to create a Vulkan descriptor set layout for 2 storage "
                 "buffers bound to the compute shader");
   }
-  if (shadow::Enabled() || scene_color::Enabled()) {
+  if (shadow::Enabled() || scene_color::Enabled() || scene_reload::Enabled()) {
     // Failure of the optional layout must leave the normal resolve path usable.
     auto binding = descriptor_set_layout_binding_transient;
     binding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;

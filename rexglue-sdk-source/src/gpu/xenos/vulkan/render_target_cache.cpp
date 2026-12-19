@@ -52,6 +52,7 @@ namespace rex::gpu::vulkan {
 
 namespace shaders {
 #include "../shaders/vulkan_spirv/post_resolve_cs.h"
+#include "../shaders/vulkan_spirv/hdr_resolve_cs.h"
 #include "../shaders/vulkan_spirv/scene_color_resolve_cs.h"
 #include "../shaders/vulkan_spirv/scene_half_resolve_cs.h"
 #include "../shaders/vulkan_spirv/shadow_resolve_cs.h"
@@ -575,6 +576,7 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
     if (scene_color::Enabled()) InitializeFusedResolve(FusedPass::kColor);
     if (scene_color::HalvesEnabled()) InitializeFusedResolve(FusedPass::kHalf);
     if (post_resolve::Enabled()) InitializeFusedResolve(FusedPass::kPost);
+    if (post_resolve::HdrEnabled()) InitializeFusedResolve(FusedPass::kHdr);
   }
 
   for (size_t i = 0; i < static_cast<size_t>(draw_state::ResolveCopyShaderIndex::kCount); ++i) {
@@ -949,7 +951,7 @@ void VulkanRenderTargetCache::Shutdown(bool from_destructor) {
     }
   }
   direct_resolve_pipelines_.clear();
-  for (auto* fused : {&fused_shadow_, &fused_color_, &fused_half_, &fused_post_}) {
+  for (auto* fused : {&fused_shadow_, &fused_color_, &fused_half_, &fused_post_, &fused_hdr_}) {
     gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyPipeline, device, fused->pipeline);
     gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyPipelineLayout, device, fused->layout);
   }
@@ -1100,9 +1102,9 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
     using CopyShader = draw_state::ResolveCopyShaderIndex;
     const bool fuse_32 = copy_shader == CopyShader::kFast32bpp1x2xMSAA &&
                          (fused_shadow_.pipeline || fused_color_.pipeline || fused_half_.pipeline);
-    const bool fuse_64 = fused_post_.pipeline &&
-                         (copy_shader == CopyShader::kFast64bpp1x2xMSAA ||
-                          copy_shader == CopyShader::kFull64bpp);
+    const bool fuse_64 =
+        (fused_post_.pipeline && copy_shader == CopyShader::kFast64bpp1x2xMSAA) ||
+        ((fused_post_.pipeline || fused_hdr_.pipeline) && copy_shader == CopyShader::kFull64bpp);
     if (!draw_resolution_scaled && (fuse_32 || fuse_64) &&
         TryFusedResolve(resolve_info, shared_memory, texture_cache)) {
       // Preserve standard readback and subsequent EDRAM clear behavior.
@@ -5749,7 +5751,7 @@ VkPipeline VulkanRenderTargetCache::GetDirectResolvePipeline(DirectResolvePipeli
 
 void VulkanRenderTargetCache::InitializeFusedResolve(FusedPass pass) {
   const bool depth = pass == FusedPass::kShadow;
-  const bool buffer_only = pass == FusedPass::kHalf || pass == FusedPass::kPost;
+  const bool buffer_only = !depth && pass != FusedPass::kColor;
   using Layout = VulkanCommandProcessor::SingleTransientDescriptorLayout;
   const auto* device = command_processor_.GetVulkanDevice();
   const VkDescriptorSetLayout sets[] = {
@@ -5781,6 +5783,7 @@ void VulkanRenderTargetCache::InitializeFusedResolve(FusedPass pass) {
     case FusedPass::kColor: create(fused_color_, shaders::kSceneColorResolveCS); break;
     case FusedPass::kHalf: create(fused_half_, shaders::kSceneHalfResolveCS); break;
     case FusedPass::kPost: create(fused_post_, shaders::kPostResolveCS); break;
+    case FusedPass::kHdr: create(fused_hdr_, shaders::kHdrResolveCS); break;
   }
 }
 
@@ -5793,18 +5796,24 @@ bool VulkanRenderTargetCache::TryFusedResolve(const draw_state::ResolveRequest& 
   const auto& dest = info.copy_dest_info;
   const auto& coords = info.copy_dest_coordinate_info;
   const auto& edram = depth ? info.depth_edram_info : info.color_edram_info;
+  const auto color_format = static_cast<xenos::ColorRenderTargetFormat>(edram.format);
   const bool post = !depth && edram.format_is_64bpp;
-  const bool half = !depth && !post && scene_color::IsHalfBase(info.copy_dest_base);
-  const bool buffer_only = half || post;
-  auto& fused = buffer_only ? (post ? fused_post_ : fused_half_)
-                            : (depth ? fused_shadow_ : fused_color_);
+  const bool hdr = !depth && !post &&
+                   color_format == xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT;
+  const bool half = !depth && !post && !hdr && scene_color::IsHalfBase(info.copy_dest_base);
+  const bool buffer_only = half || post || hdr;
+  auto& fused = [&]() -> FusedResolve& {
+    if (depth) return fused_shadow_;
+    if (post) return fused_post_;
+    if (hdr) return fused_hdr_;
+    return half ? fused_half_ : fused_color_;
+  }();
   if (!fused.pipeline || dest.copy_dest_array || edram.msaa_samples != xenos::MSAASamples::k1X) {
     return false;
   }
   const u32 w = info.coordinate_info.width_div_8 * 8u, h = info.height_div_8 * 8u;
   const u32 bytes = info.copy_dest_extent_length;
   const u32 endian = static_cast<u32>(dest.copy_dest_endian);
-  const auto color_format = static_cast<xenos::ColorRenderTargetFormat>(edram.format);
   const bool fixed = color_format == xenos::ColorRenderTargetFormat::k_16_16_16_16;
   if (depth) {
     if (dest.copy_dest_endian != xenos::Endian128::k8in32 ||
@@ -5812,6 +5821,19 @@ bool VulkanRenderTargetCache::TryFusedResolve(const draw_state::ResolveRequest& 
         static_cast<xenos::TextureFormat>(dest.copy_dest_format) != xenos::TextureFormat::k_24_8 ||
         !shadow::IsFullCopy(info.copy_dest_base, info.copy_dest_extent_start, bytes, w, h,
                             coords.pitch_aligned_div_32, coords.offset_x_div_8, coords.offset_y_div_8)) {
+      return false;
+    }
+  } else if (hdr) {
+    if (dest.copy_dest_format != xenos::ColorFormat::k_16_16_16_16_FLOAT ||
+        dest.copy_dest_number != xenos::SurfaceNumberFormat::kFloat ||
+        dest.copy_dest_endian != xenos::Endian128::k8in16 ||
+        dest.copy_dest_swap || dest.copy_dest_exp_bias ||
+        coords.copy_sample_select != xenos::CopySampleSelect::k0 ||
+        !post_resolve::IsHdrCopy(info.copy_dest_base, info.copy_dest_extent_start, bytes,
+                                 w, h, coords.pitch_aligned_div_32, coords.offset_x_div_8,
+                                 coords.offset_y_div_8) ||
+        GetColorOwnershipTransferVulkanFormat(color_format, edram.msaa_samples) !=
+            VK_FORMAT_R16G16B16A16_SFLOAT) {
       return false;
     }
   } else if (post) {

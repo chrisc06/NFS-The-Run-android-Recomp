@@ -215,6 +215,7 @@ class VulkanTextureCache final : public TextureCache {
     VkImage GetImage() const { return image_; }
     bool fused_storage = false;
     bool fused_tracked = false;
+    VkImageView reload_view = VK_NULL_HANDLE;
     bool IsUnused() const { return usage_ == Usage::kUndefined; }
 
     /**
@@ -340,6 +341,14 @@ class VulkanTextureCache final : public TextureCache {
   xenos::ClampMode NormalizeClampMode(xenos::ClampMode clamp_mode) const;
 
   bool shadow_storage_supported_ = false;
+  void InitializeReload(VkDescriptorSetLayout storage_buffer);
+  bool TryReload(VulkanTexture& target, bool hdr);
+
+  VkPipelineLayout reload_layout_ = VK_NULL_HANDLE;
+  VkPipeline reload_rgba_ = VK_NULL_HANDLE;
+  VkPipeline reload_hdr_ = VK_NULL_HANDLE;
+  u32 reload_counts_[2] = {};
+
   bool color_storage_supported_ = false;
   // Include overlapping shadow mip tails and eligible full-size color images.
   std::vector<VulkanTexture*> fused_textures_;

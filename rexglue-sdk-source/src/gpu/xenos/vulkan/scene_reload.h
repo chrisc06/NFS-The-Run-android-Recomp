@@ -1,0 +1,37 @@
+#pragma once
+
+#include <cstdint>
+#include <cstdlib>
+
+namespace rex::gpu::vulkan::scene_reload {
+
+inline bool Enabled() {
+#if defined(__ANDROID__)
+  const char* mode = std::getenv("NFS_DIRECT_RELOAD");
+  return mode && mode[0] == '1' && !mode[1];
+#else
+  return false;
+#endif
+}
+
+// Only full-surface requests qualify. In particular a half resolve can
+// point 64 KiB into an allocation, and two different formats alias it.
+constexpr bool Matches(bool hdr, std::uint32_t base, std::uint32_t endian,
+                       std::uint32_t width, std::uint32_t height) {
+  constexpr std::uint32_t scene = 0x0CFE5000;
+  constexpr std::uint32_t stride = 1024 * 576 * 4;
+  if (!hdr) {
+    return endian == 2 && width == 1024 && height == 560 && base >= scene &&
+           base < scene + 4 * stride && (base - scene) % stride == 0;
+  }
+  return endian == 1 && ((base == scene && width == 1024 && height == 560) ||
+                         (base == 0x0D8E5000 && width == 512 && height == 280) ||
+                         (base == 0x0D8A5000 && width == 256 && height == 128));
+}
+
+constexpr bool HasTiledLayout(bool hdr, std::uint32_t width, std::uint32_t height,
+                              std::uint32_t pitch, std::uint32_t bytes) {
+  return pitch == width * (hdr ? 8u : 4u) && bytes == pitch * ((height + 31u) & ~31u);
+}
+
+}  // namespace rex::gpu::vulkan::scene_reload

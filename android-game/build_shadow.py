@@ -33,7 +33,10 @@ def main():
     for stem, symbol in (("shadow_resolve", "kShadowResolveCS"),
                          ("scene_color_resolve", "kSceneColorResolveCS"),
                          ("scene_half_resolve", "kSceneHalfResolveCS"),
-                         ("post_resolve", "kPostResolveCS")):
+                         ("post_resolve", "kPostResolveCS"),
+                         ("hdr_resolve", "kHdrResolveCS"),
+                         ("scene_reload", "kSceneReloadCS"),
+                         ("hdr_reload", "kHdrReloadCS")):
         header = shaders / f"vulkan_spirv/{stem}_cs.h"
         text = build(args.tools, shaders, stem, symbol)
         if args.check:

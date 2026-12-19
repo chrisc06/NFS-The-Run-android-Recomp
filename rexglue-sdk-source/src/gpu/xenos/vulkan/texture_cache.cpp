@@ -24,6 +24,7 @@
 #include <rex/xenos/texture.h>
 #include "gpu/xenos/vulkan/command_processor.h"
 #include "gpu/xenos/vulkan/scene_color_resolve.h"
+#include "gpu/xenos/vulkan/scene_reload.h"
 #include "gpu/xenos/vulkan/shadow_resolve.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
 #include "gpu/xenos/vulkan/texture_cache.h"
@@ -38,6 +39,8 @@ namespace shaders {
 #if defined(__ANDROID__)
 #include "../shaders/vulkan_spirv/texture_load_bc3_astc_cs.h"
 #endif
+#include "../shaders/vulkan_spirv/scene_reload_cs.h"
+#include "../shaders/vulkan_spirv/hdr_reload_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_128bpb_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_128bpb_scaled_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_16bpb_cs.h"
@@ -398,6 +401,10 @@ VulkanTextureCache::~VulkanTextureCache() {
   REX_PROFILE_PLOT("gpu/texture_cache/vulkan/samplers", 0);
   sampler_used_last_ = nullptr;
   sampler_used_first_ = nullptr;
+
+  if (reload_rgba_) dfn.vkDestroyPipeline(device, reload_rgba_, nullptr);
+  if (reload_hdr_) dfn.vkDestroyPipeline(device, reload_hdr_, nullptr);
+  if (reload_layout_) dfn.vkDestroyPipelineLayout(device, reload_layout_, nullptr);
 
   ShutdownScaledResolveBuffer();
 
@@ -1121,7 +1128,21 @@ std::unique_ptr<TextureCache::Texture> VulkanTextureCache::CreateTexture(Texture
                      key.format == xenos::TextureFormat::k_24_8 &&
                      formats[0] == VK_FORMAT_R32_SFLOAT && key.GetWidth() == shadow::kSize &&
                      key.GetHeight() == shadow::kSize;
-  bool fused_storage = depth || color;
+  const bool reload_hdr = reload_hdr_ && simple && !key.signed_separate &&
+      key.format == xenos::TextureFormat::k_16_16_16_16_FLOAT &&
+      formats[0] == VK_FORMAT_R16G16B16A16_SFLOAT && formats[1] == VK_FORMAT_UNDEFINED &&
+      scene_reload::Matches(true, base, static_cast<u32>(key.endianness),
+                            key.GetWidth(), key.GetHeight());
+  const bool reload_rgba = reload_rgba_ && simple && !key.signed_separate &&
+      key.format == xenos::TextureFormat::k_8_8_8_8 && formats[0] == VK_FORMAT_R8G8B8A8_UNORM &&
+      scene_reload::Matches(false, base, static_cast<u32>(key.endianness),
+                            key.GetWidth(), key.GetHeight());
+  if (reload_hdr) {
+    // Store exact half-float bits through a UINT view, sample through SFLOAT.
+    formats[1] = VK_FORMAT_R16G16B16A16_UINT;
+    image_create_info.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+  }
+  bool fused_storage = depth || color || reload_rgba || reload_hdr;
   if (fused_storage) image_create_info.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
   image_create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
   image_create_info.queueFamilyIndexCount = 0;
@@ -1148,6 +1169,10 @@ std::unique_ptr<TextureCache::Texture> VulkanTextureCache::CreateTexture(Texture
     if (!fused_storage) return nullptr;
     fused_storage = false;
     image_create_info.usage &= ~VK_IMAGE_USAGE_STORAGE_BIT;
+    if (reload_hdr) {
+      image_create_info.flags &= ~VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+      image_create_info.pNext = nullptr;
+    }
     if (vmaCreateImage(vma_allocator_, &image_create_info, &allocation_create_info, &image,
                        &allocation, nullptr)) {
       return nullptr;
@@ -1155,7 +1180,20 @@ std::unique_ptr<TextureCache::Texture> VulkanTextureCache::CreateTexture(Texture
   }
 
   auto texture = std::make_unique<VulkanTexture>(*this, key, image, allocation);
-  texture->fused_storage = fused_storage;
+  texture->fused_storage = fused_storage && (depth || color);
+  if (fused_storage && (reload_rgba || reload_hdr)) {
+    VkImageViewCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    info.image = image;
+    info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    info.format = reload_hdr ? VK_FORMAT_R16G16B16A16_UINT : VK_FORMAT_R8G8B8A8_UNORM;
+    info.subresourceRange = gpu::vulkan::objects::BuildSubresourceRange();
+    VkImageView view = VK_NULL_HANDLE;
+    if (vulkan_device->GetFunctions().vkCreateImageView(
+            vulkan_device->GetDevice(), &info, nullptr, &view) == VK_SUCCESS) {
+      texture->reload_view = view;
+    }
+  }
   const bool shadow_overlap =
       shadow_storage_supported_ &&
       (shadow::Overlaps(base, texture->GetGuestBaseSize()) ||
@@ -1222,6 +1260,109 @@ bool VulkanTextureCache::CommitScaledResolveMemory(u32 start_unscaled, u32 lengt
   return AllocateScaledResolveBuffer(start_scaled, length_scaled);
 }
 
+void VulkanTextureCache::InitializeReload(VkDescriptorSetLayout storage_buffer) {
+  const auto* device = command_processor_.GetVulkanDevice();
+  const auto& dfn = device->GetFunctions();
+  using Layout = VulkanCommandProcessor::SingleTransientDescriptorLayout;
+  const VkDescriptorSetLayout sets[] = {
+      command_processor_.GetSingleTransientDescriptorLayout(Layout::kStorageImageCompute),
+      storage_buffer};
+  if (!sets[0] || !sets[1]) return;
+  const VkPushConstantRange pitch{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(u32)};
+  VkPipelineLayoutCreateInfo info{};
+  info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+  info.setLayoutCount = 2;
+  info.pSetLayouts = sets;
+  info.pushConstantRangeCount = 1;
+  info.pPushConstantRanges = &pitch;
+  VkPipelineLayout layout = VK_NULL_HANDLE;
+  if (dfn.vkCreatePipelineLayout(device->GetDevice(), &info, nullptr, &layout) != VK_SUCCESS) {
+    return;
+  }
+  reload_layout_ = layout;
+  auto supports = [&](VkFormat format) {
+    VkFormatProperties props{};
+    device->GetVulkanInstance()->GetFunctions().vkGetPhysicalDeviceFormatProperties(
+        device->GetPhysicalDevice(), format, &props);
+    constexpr VkFormatFeatureFlags needed =
+        VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+    return (props.optimalTilingFeatures & needed) == needed;
+  };
+  if (supports(VK_FORMAT_R8G8B8A8_UNORM) && supports(VK_FORMAT_R8G8B8A8_SNORM)) {
+    reload_rgba_ = gpu::vulkan::objects::CreateComputePipeline(
+        device, layout, shaders::kSceneReloadCS, sizeof(shaders::kSceneReloadCS));
+  }
+  if (supports(VK_FORMAT_R16G16B16A16_SFLOAT) && supports(VK_FORMAT_R16G16B16A16_UINT)) {
+    reload_hdr_ = gpu::vulkan::objects::CreateComputePipeline(
+        device, layout, shaders::kHdrReloadCS, sizeof(shaders::kHdrReloadCS));
+  }
+}
+
+bool VulkanTextureCache::TryReload(VulkanTexture& target, bool hdr) {
+  const auto key = target.GetKey();
+  const u32 width = key.GetWidth(), height = key.GetHeight();
+  const u32 bytes = target.GetGuestBaseSize();
+  const VkPipeline pipeline = hdr ? reload_hdr_ : reload_rgba_;
+  if (!pipeline || target.IsForceLoad3DTiling() ||
+      !scene_reload::HasTiledLayout(hdr, width, height,
+                                   target.GetGuestLayout().base.row_pitch_bytes, bytes)) {
+    return false;
+  }
+  using Layout = VulkanCommandProcessor::SingleTransientDescriptorLayout;
+  const VkDescriptorSet sets[] = {
+      command_processor_.AllocateSingleTransientDescriptor(Layout::kStorageImageCompute),
+      command_processor_.AllocateSingleTransientDescriptor(Layout::kStorageBufferCompute)};
+  if (!sets[0] || !sets[1]) return false;
+
+  // Read the full tiled range at sampling time. Some draws use the image
+  // after only the left half or an aliased part of it has been resolved.
+  const u32 base = static_cast<u32>(key.base_page) << 12;
+  auto& memory = static_cast<VulkanSharedMemory&>(GetSharedMemory());
+  const VkDescriptorImageInfo image{VK_NULL_HANDLE, target.reload_view, VK_IMAGE_LAYOUT_GENERAL};
+  const VkDescriptorBufferInfo buffer{memory.GetBuffer(), base, bytes};
+  VkWriteDescriptorSet writes[2]{};
+  writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+  writes[0].dstSet = sets[0];
+  writes[0].descriptorCount = 1;
+  writes[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+  writes[0].pImageInfo = &image;
+  writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+  writes[1].dstSet = sets[1];
+  writes[1].descriptorCount = 1;
+  writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+  writes[1].pBufferInfo = &buffer;
+  const auto* device = command_processor_.GetVulkanDevice();
+  device->GetFunctions().vkUpdateDescriptorSets(device->GetDevice(), 2, writes, 0, nullptr);
+
+  memory.Use(VulkanSharedMemory::Usage::kRead);
+  target.MarkAsUsed();
+  const auto old_usage = target.SetUsage(VulkanTexture::Usage::kComputeWrite);
+  VkPipelineStageFlags stage;
+  VkAccessFlags access;
+  VkImageLayout layout;
+  GetTextureUsageMasks(old_usage, stage, access, layout);
+  command_processor_.PushImageMemoryBarrier(
+      target.GetImage(), gpu::vulkan::objects::BuildSubresourceRange(), stage,
+      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, access, VK_ACCESS_SHADER_WRITE_BIT, layout,
+      VK_IMAGE_LAYOUT_GENERAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED,
+      /*skip_if_equal=*/false);
+  command_processor_.SubmitBarriers(true);
+  command_processor_.BindExternalComputePipeline(pipeline);
+  auto& cmd = command_processor_.GetDeferredCommandBuffer();
+  cmd.CmdVkBindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, reload_layout_, 0, 2, sets, 0, nullptr);
+  if (hdr) {
+    const u32 pitch = width / 32;
+    cmd.CmdVkPushConstants(reload_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pitch), &pitch);
+  }
+  cmd.CmdVkDispatch(width / 8, height / 8, 1);
+  const u32 hits = ++reload_counts_[hdr];
+  if (hits <= 6 || (hits % 1024) == 0) {
+    std::fprintf(stderr, "VK RELOAD bpp=%u n=%u base=%08X size=%ux%u bytes=%u\n",
+                 hdr ? 64 : 32, hits, base, width, height, bytes);
+  }
+  return true;
+}
+
 bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture, bool load_base,
                                                                bool load_mips) {
   VulkanTexture& vulkan_texture = static_cast<VulkanTexture&>(texture);
@@ -1247,6 +1388,13 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
   const HostFormat& host_format =
       host_format_is_signed ? host_format_pair.format_signed : host_format_pair.format_unsigned;
   LoadShaderIndex load_shader = host_format.load_shader;
+  if (vulkan_texture.reload_view && load_base && !load_mips) {
+    const bool hdr = texture_key.format == xenos::TextureFormat::k_16_16_16_16_FLOAT;
+    if (load_shader == (hdr ? kLoadShaderIndex64bpb : kLoadShaderIndex32bpb) &&
+        TryReload(vulkan_texture, hdr)) {
+      return true;
+    }
+  }
 #if defined(__ANDROID__)
   if (load_shader == kLoadShaderIndexBC3ASTC) {
     static thread_local u32 count = 0;
@@ -1845,6 +1993,7 @@ VulkanTextureCache::VulkanTexture::~VulkanTexture() {
       vulkan_texture_cache.command_processor_.GetVulkanDevice();
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
   const VkDevice device = vulkan_device->GetDevice();
+  if (reload_view) dfn.vkDestroyImageView(device, reload_view, nullptr);
   for (const auto& view_pair : views_) {
     dfn.vkDestroyImageView(device, view_pair.second, nullptr);
   }
@@ -2721,6 +2870,9 @@ bool VulkanTextureCache::Initialize() {
       command_processor_.GetSingleTransientDescriptorLayout(
           VulkanCommandProcessor::SingleTransientDescriptorLayout ::kStorageBufferCompute);
   REX_ASSERT(load_descriptor_set_layout_storage_buffer != VK_NULL_HANDLE);
+  if (scene_reload::Enabled() && !IsDrawResolutionScaled()) {
+    InitializeReload(load_descriptor_set_layout_storage_buffer);
+  }
   load_descriptor_set_layouts[kLoadDescriptorSetIndexDestination] =
       load_descriptor_set_layout_storage_buffer;
   load_descriptor_set_layouts[kLoadDescriptorSetIndexSource] =

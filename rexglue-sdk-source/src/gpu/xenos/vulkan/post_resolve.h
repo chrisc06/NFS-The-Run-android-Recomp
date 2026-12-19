@@ -14,6 +14,24 @@ inline bool Enabled() {
 #endif
 }
 
+inline bool HdrEnabled() {
+#if defined(__ANDROID__)
+  const char* mode = std::getenv("NFS_FUSED_HDR");
+  return mode && mode[0] == '1' && !mode[1];
+#else
+  return false;
+#endif
+}
+
+// The scene shares its allocation with two earlier RGBA8 surfaces. Only
+// a complete 7e3 -> RGBA16F resolve can use this fixed-pitch conversion.
+constexpr bool IsHdrCopy(std::uint32_t base, std::uint32_t start, std::uint32_t bytes,
+                         std::uint32_t width, std::uint32_t height, std::uint32_t pitch_tiles,
+                         std::uint32_t offset_x, std::uint32_t offset_y) {
+  return base == 0x0CFE5000 && start == base && bytes == 1024 * 576 * 8 &&
+         width == 1024 && height == 560 && pitch_tiles == 32 && !offset_x && !offset_y;
+}
+
 // Only the observed post-processing chains. A dispatch covers an entire
 // level in groups of 8x8, leaving the rest of the 32x32 tiles untouched.
 constexpr bool IsLevel(bool fixed, std::uint32_t width, std::uint32_t height) {

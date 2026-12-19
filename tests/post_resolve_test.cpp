@@ -5,6 +5,14 @@
 using namespace rex::gpu::vulkan::post_resolve;
 
 int main() {
+  constexpr unsigned hdr = 0x0CFE5000;
+  static_assert(IsHdrCopy(hdr, hdr, 0x480000, 1024, 560, 32, 0, 0));
+  static_assert(!IsHdrCopy(hdr, hdr, 0x230000, 512, 560, 32, 0, 0));
+  static_assert(!IsHdrCopy(hdr, hdr, 1024 * 560 * 8, 1024, 560, 32, 0, 0));
+  static_assert(!IsHdrCopy(hdr, hdr + 4096, 0x480000, 1024, 560, 32, 0, 0));
+  static_assert(!IsHdrCopy(hdr, hdr, 0x480000, 1024, 560, 31, 0, 0));
+  static_assert(!IsHdrCopy(hdr, hdr, 0x480000, 1024, 560, 32, 0, 1));
+  static_assert(!IsHdrCopy(hdr, hdr, 0x480000, 1024, 576, 32, 0, 0));
   struct Level {
     bool fixed;
     unsigned width, height, pitch, bytes;
