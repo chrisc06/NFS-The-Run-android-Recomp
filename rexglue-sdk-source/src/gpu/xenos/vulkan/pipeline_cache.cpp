@@ -58,6 +58,7 @@
 #include "gpu/xenos/vulkan/pipeline_cache.h"
 #if defined(__ANDROID__)
 #include "gpu/xenos/vulkan/android_hud.h"
+#include "gpu/xenos/vulkan/driver_cache_file.h"
 #include "gpu/xenos/vulkan/scene_rate.h"
 #include "gpu/xenos/vulkan/half_res_rate.h"
 #endif
@@ -472,6 +473,37 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
     pipeline_creations.push_back(creation_arguments);
   }
 
+#if defined(__ANDROID__)
+  const char* split_flag = std::getenv("NFS_LEVEL_DRIVER_CACHE");
+  const bool split_cache = level_warmup_ && split_flag && std::string_view(split_flag) == "1";
+  // Isolate startup pipelines from each level so a large combined file
+  // cannot prevent saving otherwise cacheable batches.
+  const auto* gpu_device = command_processor_.GetVulkanDevice();
+  const auto& instance_fn = gpu_device->GetVulkanInstance()->GetFunctions();
+  VkDevice logical = gpu_device->GetDevice();
+  const auto create_cache = reinterpret_cast<PFN_vkCreatePipelineCache>(
+      instance_fn.vkGetDeviceProcAddr(logical, "vkCreatePipelineCache"));
+  const auto get_cache = reinterpret_cast<PFN_vkGetPipelineCacheData>(
+      instance_fn.vkGetDeviceProcAddr(logical, "vkGetPipelineCacheData"));
+  const auto destroy_cache = reinterpret_cast<PFN_vkDestroyPipelineCache>(
+      instance_fn.vkGetDeviceProcAddr(logical, "vkDestroyPipelineCache"));
+  VkPhysicalDeviceProperties props{};
+  instance_fn.vkGetPhysicalDeviceProperties(gpu_device->GetPhysicalDevice(), &props);
+  const auto cache_stem =
+      std::format("{:08X}-{:08X}-{:08X}", title_id, props.deviceID, props.driverVersion);
+  auto open_cache = [=](u32 level) {
+    const auto path = shader_storage_root /
+        (split_cache ? std::format("{}-level-{}.vkcache", cache_stem, level)
+                     : cache_stem + ".vkcache");
+    auto file = std::make_shared<DriverCacheFile>(path, logical, props, create_cache,
+                                                  get_cache, destroy_cache);
+    std::fprintf(stderr, "VK CACHE level=%u split=%u loaded=%zu active=%u\n",
+                 level, unsigned(split_cache), file->loaded_bytes(), unsigned(file->get() != VK_NULL_HANDLE));
+    return file;
+  };
+  std::shared_ptr<DriverCacheFile> shared_cache;
+#endif
+
   if (!pipeline_creations.empty()) {
     {
       std::lock_guard<std::mutex> lock(creation_request_lock_);
@@ -499,50 +531,8 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
 
     VkPipelineCache driver_cache = VK_NULL_HANDLE;
 #if defined(__ANDROID__)
-    // This cache belongs only to the startup workers. Vulkan synchronizes access
-    // internally and the workers are joined before serialization.
-    const auto* gpu_device = command_processor_.GetVulkanDevice();
-    const auto& instance_fn = gpu_device->GetVulkanInstance()->GetFunctions();
-    VkDevice logical = gpu_device->GetDevice();
-    const auto create_cache = reinterpret_cast<PFN_vkCreatePipelineCache>(
-        instance_fn.vkGetDeviceProcAddr(logical, "vkCreatePipelineCache"));
-    const auto get_cache = reinterpret_cast<PFN_vkGetPipelineCacheData>(
-        instance_fn.vkGetDeviceProcAddr(logical, "vkGetPipelineCacheData"));
-    const auto destroy_cache = reinterpret_cast<PFN_vkDestroyPipelineCache>(
-        instance_fn.vkGetDeviceProcAddr(logical, "vkDestroyPipelineCache"));
-    VkPhysicalDeviceProperties props{};
-    instance_fn.vkGetPhysicalDeviceProperties(gpu_device->GetPhysicalDevice(), &props);
-    const auto cache_path = shader_storage_root /
-        std::format("{:08X}-{:08X}-{:08X}.vkcache", title_id, props.deviceID, props.driverVersion);
-    constexpr size_t max_cache_bytes = 96u << 20;
-    if (create_cache && get_cache && destroy_cache) {
-      VkPipelineCacheCreateInfo info{};
-      info.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
-      std::vector<char> initial;
-      std::ifstream input(cache_path, std::ios::binary | std::ios::ate);
-      const std::streamoff length = input.tellg();
-      if (length > std::streamoff(sizeof(VkPipelineCacheHeaderVersionOne)) &&
-          length <= std::streamoff(max_cache_bytes)) {
-        initial.resize(size_t(length));
-        input.seekg(0);
-        if (input.read(initial.data(), length)) {
-          VkPipelineCacheHeaderVersionOne header{};
-          std::memcpy(&header, initial.data(), sizeof(header));
-          if (header.headerSize == sizeof(header) &&
-              header.headerVersion == VK_PIPELINE_CACHE_HEADER_VERSION_ONE &&
-              header.vendorID == props.vendorID && header.deviceID == props.deviceID &&
-              !std::memcmp(header.pipelineCacheUUID, props.pipelineCacheUUID, VK_UUID_SIZE)) {
-            info.initialDataSize = initial.size();
-            info.pInitialData = initial.data();
-          }
-        }
-      }
-      if (create_cache(logical, &info, nullptr, &driver_cache) != VK_SUCCESS) {
-        driver_cache = VK_NULL_HANDLE;
-      } else {
-        REXGPU_INFO("Android Vulkan pipeline cache opened with {} bytes", info.initialDataSize);
-      }
-    }
+    auto startup_cache = open_cache(0);
+    driver_cache = startup_cache->get();
 #endif
     std::atomic<size_t> next_creation_index(0);
     std::atomic<size_t> created_pipeline_count(0);
@@ -577,32 +567,9 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
     }
 
 #if defined(__ANDROID__)
-    if (driver_cache) {
-      size_t bytes = 0;
-      if (get_cache(logical, driver_cache, &bytes, nullptr) == VK_SUCCESS &&
-          bytes > sizeof(VkPipelineCacheHeaderVersionOne) && bytes <= max_cache_bytes) {
-        std::vector<char> blob(bytes);
-        if (get_cache(logical, driver_cache, &bytes, blob.data()) == VK_SUCCESS) {
-          auto temporary = cache_path;
-          temporary += ".tmp";
-          std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
-          output.write(blob.data(), std::streamsize(bytes));
-          output.close();
-          std::error_code ec;
-          if (output) std::filesystem::rename(temporary, cache_path, ec);
-          if (!output || ec) {
-            std::filesystem::remove(temporary, ec);
-          } else {
-            REXGPU_INFO("Saved {} bytes of Android Vulkan pipeline data", bytes);
-          }
-        }
-      }
-      if (level_warmup_) {
-        level_driver_cache_ = driver_cache;
-      } else {
-        destroy_cache(logical, driver_cache, nullptr);
-      }
-    }
+    // The creation workers have joined, so serialization cannot race them.
+    startup_cache->SaveOnce();
+    if (level_warmup_ && !split_cache) shared_cache = std::move(startup_cache);
 #endif
     REXGPU_INFO("Created {} graphics pipelines from Vulkan storage ({} requested)",
                 created_pipeline_count.load(), pipeline_creations.size());
@@ -635,9 +602,16 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
   REX_ASSERT(storage_.write_thread != nullptr);
   storage_.write_thread->SetName("Vulkan Storage writer");
 #if defined(__ANDROID__)
-  if (level_warmup_) {
-    level_warmup_->Start([this](const PipelineCreationArguments& args) {
-      return CreatePipeline(args, VK_NULL_HANDLE, level_driver_cache_);
+  if (split_cache) {
+    level_warmup_->StartBatches([this, open_cache](u32 level) {
+      auto file = open_cache(level);
+      return [this, file = std::move(file)](const PipelineCreationArguments& args) {
+        return CreatePipeline(args, VK_NULL_HANDLE, file->get());
+      };
+    });
+  } else if (level_warmup_) {
+    level_warmup_->Start([this, shared_cache](const PipelineCreationArguments& args) {
+      return CreatePipeline(args, VK_NULL_HANDLE, shared_cache ? shared_cache->get() : VK_NULL_HANDLE);
     });
   }
 #endif
@@ -660,14 +634,6 @@ void VulkanPipelineCache::ShutdownShaderStorage() {
 #if defined(__ANDROID__)
   // Join before releasing driver cache, shader modules or pipeline entries.
   level_warmup_.reset();
-  if (level_driver_cache_) {
-    const auto* device = command_processor_.GetVulkanDevice();
-    const auto& fn = device->GetVulkanInstance()->GetFunctions();
-    auto destroy = reinterpret_cast<PFN_vkDestroyPipelineCache>(
-        fn.vkGetDeviceProcAddr(device->GetDevice(), "vkDestroyPipelineCache"));
-    destroy(device->GetDevice(), level_driver_cache_, nullptr);
-    level_driver_cache_ = VK_NULL_HANDLE;
-  }
 #endif
   storage_.Shutdown();
 }

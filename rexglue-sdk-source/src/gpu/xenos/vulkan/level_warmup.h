@@ -58,6 +58,17 @@ class LevelWarmup {
     return true;
   }
 
+  using Create = std::function<bool(const Args&)>;
+  using OpenBatch = std::function<Create(uint32_t)>;
+
+  // Open the driver cache on the worker, before any pipeline is claimed.
+  // Destroy it there too, after releasing the last draw waiter. A batch has
+  // one owner, including when a level change cuts preparation short.
+  void StartBatches(OpenBatch open) {
+    open_batch_ = std::move(open);
+    Start({});
+  }
+
   void Start(std::function<bool(const Args&)> create) {
     std::fprintf(stderr, "VK LEVEL index=%zu deferred=%zu batches=%zu\n",
                  index_.size(), deferred_, batches_.size());
@@ -135,7 +146,7 @@ class LevelWarmup {
     }
   }
 
-  void Run(const std::function<bool(const Args&)>& create) {
+  void Run(const Create& shared_create) {
     size_t processed = 0;
     for (;;) {
       std::unique_lock lock(mutex_);
@@ -154,6 +165,7 @@ class LevelWarmup {
       const auto start = Clock::now();
       size_t made = 0, failed = 0;
       const size_t count = batch == batches_.end() ? 0 : batch->second.size();
+      auto create = count && open_batch_ ? open_batch_(id) : shared_create;
       std::fprintf(stderr, "VK LEVEL id=%u queued=%zu\n", id, count);
       if (count) {
         for (const auto& args : batch->second) {
@@ -178,6 +190,7 @@ class LevelWarmup {
     }
   }
 
+  OpenBatch open_batch_;
   const std::filesystem::path path_;
   Index index_;
   uint32_t level_ = 0, frames_ = 0;

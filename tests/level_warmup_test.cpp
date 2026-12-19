@@ -83,6 +83,47 @@ void Seed(const fs::path& path) {
   cold.Seen(42);  // A level followed by the menu, dirty at shutdown.
 }
 
+// Each batch owns its cache until its last draw waiter has been released.
+// The opener runs on the worker, even when a draw has already claimed an entry.
+void BatchLifetime() {
+  Scratch temp;
+  Seed(temp.index);
+  std::vector<std::uint32_t> opened, closed;
+  std::vector<int> calls;
+  std::binary_semaphore done{0};
+  const auto main_thread = std::this_thread::get_id();
+  bool wrong_thread = false;
+  {
+    Warmup warm(temp.index);
+    CHECK(warm.Defer(11, {&first}));
+    CHECK(warm.Defer(12, {&second}));
+    CHECK(warm.Defer(21, {&third}));
+    warm.ClaimForDraw(&first);
+    warm.StartBatches([&](std::uint32_t level) {
+      wrong_thread |= main_thread == std::this_thread::get_id();
+      opened.push_back(level);
+      auto owner = std::shared_ptr<int>(new int(0), [&, level](int* p) {
+        delete p;
+        closed.push_back(level);
+        done.release();
+      });
+      return [&, owner](const Args& args) {
+        ++*owner;
+        calls.push_back(*args.pipeline);
+        return true;
+      };
+    });
+    warm.OnSwap(100);
+    CHECK(done.try_acquire_for(3s));
+    warm.OnSwap(4000);
+    CHECK(done.try_acquire_for(3s));
+  }
+  CHECK(!wrong_thread);
+  CHECK((opened == std::vector<std::uint32_t>{100, 4000}));
+  CHECK(opened == closed);
+  CHECK((calls == std::vector<int>{second, third}));
+}
+
 void ColdToWarm() {
   Scratch temp;
   Seed(temp.index);
@@ -260,12 +301,13 @@ void ShutdownJoinsWorker() {
 int main() {
   try {
     ColdToWarm();
+    BatchLifetime();
     InvalidIndexFallsBack();
     DrawTakesPriority();
     CancelAndRevisit();
     ShutdownJoinsWorker();
     PromotionAtCapacity();
-    std::cout << "All six level warmup tests passed.\n";
+    std::cout << "All seven level warmup tests passed.\n";
   } catch (const std::exception& e) {
     std::cerr << "Level warmup test failed at " << e.what() << '\n';
     return 1;

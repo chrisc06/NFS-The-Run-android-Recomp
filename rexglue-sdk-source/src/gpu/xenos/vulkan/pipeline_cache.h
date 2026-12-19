@@ -400,7 +400,6 @@ class VulkanPipelineCache {
   };
 #if defined(__ANDROID__)
   std::unique_ptr<LevelWarmup<PipelineCreationArguments>> level_warmup_;
-  VkPipelineCache level_driver_cache_ = VK_NULL_HANDLE;
   void RecordUse(const std::pair<const PipelineDescription, Pipeline>& entry);
 #endif
 

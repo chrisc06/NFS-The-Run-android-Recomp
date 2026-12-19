@@ -297,6 +297,8 @@ public final class RunActivity extends SDLActivity {
                     getIntent().getBooleanExtra("profileCpu", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_LEVEL_PRELOAD",
                     getIntent().getBooleanExtra("levelPreload", true) ? "1" : "0", true);
+            android.system.Os.setenv("NFS_LEVEL_DRIVER_CACHE",
+                    testedDevice && getIntent().getBooleanExtra("levelDriverCache", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_VECTOR_COMPARE",
                     testedDevice && getIntent().getBooleanExtra("vectorCompare", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_COPY_BLOCKS",
