@@ -19,6 +19,34 @@ inline bool Enabled() {
 #endif
 }
 
+inline bool HalvesEnabled() {
+#if defined(__ANDROID__)
+  const char* mode = std::getenv("NFS_FUSED_HALVES");
+  return mode && mode[0] == '1' && !mode[1];
+#else
+  return false;
+#endif
+}
+
+// Four observed 1024x560 G-buffer surfaces, each allocated as 1024x576.
+// Each half starts on a 32x32 tile. Right halves begin 16 tiles later.
+constexpr std::uint32_t kHalfOffset = 16 * 32 * 32 * 4;
+constexpr std::uint32_t kHalfExtent = kBytes - kHalfOffset;
+
+constexpr bool IsHalfBase(std::uint32_t base) {
+  constexpr std::uint32_t first = 0x0CFE5000;
+  if (base < first || base >= first + 4 * kBytes) return false;
+  const auto offset = (base - first) % kBytes;
+  return offset == 0 || offset == kHalfOffset;
+}
+
+constexpr bool IsHalfCopy(std::uint32_t base, std::uint32_t start, std::uint32_t length,
+                          std::uint32_t width, std::uint32_t height, std::uint32_t pitch_tiles,
+                          std::uint32_t x, std::uint32_t y, std::uint32_t endian) {
+  return endian == 2 && IsHalfBase(base) && start == base && length == kHalfExtent &&
+         width == kWidth / 2 && height == 560 && pitch_tiles == kWidth / 32 && !x && !y;
+}
+
 constexpr bool Matches(std::uint32_t base, std::uint32_t endian) {
   return (base == kIntermediate && endian == 2) || (base == kPresentation && endian == 0);
 }
