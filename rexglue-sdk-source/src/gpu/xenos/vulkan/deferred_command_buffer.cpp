@@ -72,6 +72,7 @@ void DeferredCommandBuffer::Reset() {
 
 void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer, PassTrace* trace) {
   PassSample* sample = nullptr;
+  u64 bound_ps = 0;
 #if defined(__ANDROID__)
   scene_rate::BoundRate bound_rate;
 #endif
@@ -167,6 +168,12 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer, PassTrace* t
 
       case Command::kVkBindPipeline: {
         auto& args = *reinterpret_cast<const ArgsVkBindPipeline*>(stream);
+        if (trace && args.pipeline_bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS) {
+          bound_ps = 0;
+          if (header.arguments_size_elements * sizeof(*stream) >= sizeof(args) + sizeof(u64)) {
+            std::memcpy(&bound_ps, reinterpret_cast<const u8*>(stream) + sizeof(args), sizeof(u64));
+          }
+        }
         dfn.vkCmdBindPipeline(command_buffer, args.pipeline_bind_point, args.pipeline);
 #if defined(__ANDROID__)
         if (args.pipeline_bind_point != VK_PIPELINE_BIND_POINT_GRAPHICS) break;
@@ -260,7 +267,7 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer, PassTrace* t
       case Command::kVkDrawStencilFromDepth:
       case Command::kVkDraw: {
         if (sample) {
-          ++sample->draws;
+          sample->RecordDraw(bound_ps);
           sample->stencil_from_color += header.command == Command::kVkDrawStencilFromColor;
           sample->stencil_from_depth += header.command == Command::kVkDrawStencilFromDepth;
         }
@@ -270,7 +277,7 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer, PassTrace* t
       } break;
 
       case Command::kVkDrawIndexed: {
-        if (sample) ++sample->draws;
+        if (sample) sample->RecordDraw(bound_ps);
         auto& args = *reinterpret_cast<const ArgsVkDrawIndexed*>(stream);
         dfn.vkCmdDrawIndexed(command_buffer, args.index_count, args.instance_count,
                              args.first_index, args.vertex_offset, args.first_instance);

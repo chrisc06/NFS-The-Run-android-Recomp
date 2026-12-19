@@ -56,6 +56,7 @@
 #include "gpu/xenos/vulkan/pipeline_cache.h"
 #if defined(__ANDROID__)
 #include "gpu/xenos/vulkan/android_hud.h"
+#include "gpu/xenos/vulkan/half_res_rate.h"
 #include "gpu/xenos/vulkan/scene_rate.h"
 #include <jni.h>
 #endif
@@ -4331,7 +4332,15 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
     return draw_fail("pipeline_lookup");
   }
   if (current_guest_graphics_pipeline_ != pipeline) {
-    deferred_command_buffer_.CmdVkBindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline, scene_rate);
+    u64 profile_ps = 0;
+#if defined(__ANDROID__)
+    if (half_res_rate::ProbeEnabled() && GetVulkanSettings().profile_render_passes.Get() &&
+        pixel_shader) {
+      profile_ps = pixel_shader->GetUcodeDataHash();
+    }
+#endif
+    deferred_command_buffer_.CmdVkBindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline, scene_rate,
+                                               profile_ps);
     current_guest_graphics_pipeline_ = pipeline;
     current_external_graphics_pipeline_ = VK_NULL_HANDLE;
   }
@@ -6207,6 +6216,13 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap, bool* can_retry) {
           for (u32 j = 0; j < n; ++j) {
             const auto& p = trace->passes[j];
             const u64 dt = (times[j*2+1] - times[j*2]) & command_buffer.tick_mask;
+            if (p.width == 512 && p.height == 280 && p.colors == 1 && p.depth && p.draws == 2 &&
+                (p.first_ps || p.second_ps)) {
+              std::fprintf(stderr, "VK HALF_RES_DRAW pass=%u ps0=%016llX ps1=%016llX us=%.0f\n",
+                           j, static_cast<unsigned long long>(p.first_ps),
+                           static_cast<unsigned long long>(p.second_ps),
+                           double(dt) * command_buffer.period / 1000.0);
+            }
             std::fprintf(stderr, "VK PASS %u %ux%u c%u d%u draws=%u us=%.0f "
                                  "stencil_color=%u stencil_depth=%u\n",
                          j, p.width, p.height, p.colors, p.depth, p.draws,

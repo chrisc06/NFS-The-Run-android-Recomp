@@ -3,6 +3,8 @@
 Pass timestamps cover a whole pass, including any non-stencil work. Gap
 counters describe work before each pass, including the first. Neither the
 timings nor the counters measure frame time or isolate the cost of a copy.
+Add --ez probeHalfRes true on the device to group timed 512x280 two-draw
+passes by the ordered pair of guest pixel shaders that actually ran.
 """
 import argparse
 from collections import Counter
@@ -11,8 +13,11 @@ import re
 from statistics import median
 
 HEADER = re.compile(r"VK PASSES count=(\d+)(?: limit=(\d+))?(?: tail_us=(\d+))?$")
+HALF_RES = re.compile(
+    r"VK HALF_RES_DRAW pass=(\d+) ps0=([0-9A-F]{16}) ps1=([0-9A-F]{16}) us=(\d+)$"
+)
 PASS = re.compile(
-    r"VK PASS (?P<number>\d+) \d+x\d+ c(?P<colors>\d+) d(?P<depth>\d+)"
+    r"VK PASS (?P<number>\d+) (?P<width>\d+)x(?P<height>\d+) c(?P<colors>\d+) d(?P<depth>\d+)"
     r" draws=(?P<draws>\d+) us=(?P<us>\d+)(?: gap_us=(?P<gap_us>\d+))?"
     r"(?: stencil_color=(?P<color_bits>\d+) stencil_depth=(?P<depth_bits>\d+))?"
     r"(?: bar=(?P<barriers>\d+) cb=(?P<buffer_regions>\d+)/(?P<buffer_bytes>\d+)B"
@@ -25,7 +30,7 @@ GAP_TOTALS = ("barriers", "buffer_regions", "buffer_bytes", "image_regions",
 GAP_PEAKS = ("max_image_pixels", "max_dispatch_groups")
 
 
-def summarize(lines, min_draws=0, legacy_limit=256):
+def summarize(lines, min_draws=0, legacy_limit=256, shader_times=None):
     batches = []
     skipped = Counter()
     batch = None
@@ -41,6 +46,9 @@ def summarize(lines, min_draws=0, legacy_limit=256):
             skipped["below draw filter"] += 1
         else:
             batches.append(batch)
+            if shader_times is not None:
+                for pair, elapsed in samples:
+                    shader_times.setdefault(pair, []).append(elapsed)
 
     for line in lines:
         line = line.rstrip()
@@ -50,12 +58,17 @@ def summarize(lines, min_draws=0, legacy_limit=256):
             count = int(header[1])
             limit = int(header[2]) if header[2] else legacy_limit
             batch = Counter()
+            pending = None
+            samples = []
             if header[3] is not None:
                 batch["tail_us"] = int(header[3])
             index = 0
             invalid = not count
             continue
         if batch is None:
+            continue
+        if shader_times is not None and "VK HALF_RES_DRAW " in line:
+            pending = HALF_RES.search(line)
             continue
         row = PASS.search(line)
         if not row:
@@ -64,6 +77,13 @@ def summarize(lines, min_draws=0, legacy_limit=256):
             continue
         fields = {k: int(v) for k, v in row.groupdict().items() if v is not None}
         draws, us = fields["draws"], fields["us"]
+        # Match only the next pass in this batch. A dropped log row must not
+        # attribute another pass's timing to the previous pair of shaders.
+        if (pending and int(pending[1]) == index and int(pending[4]) == us and
+                (fields["width"], fields["height"], fields["colors"], fields["depth"], draws)
+                == (512, 280, 1, 1, 2)):
+            samples.append(((pending[2], pending[3]), us))
+        pending = None
         color_bits, depth_bits = fields.get("color_bits", 0), fields.get("depth_bits", 0)
         invalid |= fields["number"] != index or color_bits + depth_bits > draws
         # A partial extended row must not become a legacy row with zero copies.
@@ -118,11 +138,15 @@ def main():
     if args.legacy_limit < 1:
         parser.error("--legacy-limit must be positive")
     for path in args.logs:
+        shader_times = {}
         with path.open(encoding="utf-8", errors="replace") as data:
-            batches, skipped = summarize(data, args.min_draws, args.legacy_limit)
+            batches, skipped = summarize(data, args.min_draws, args.legacy_limit, shader_times)
         print(path.name, len(batches), "sampled batches, skipped", dict(skipped))
         if not batches:
             continue
+        for pair, times in sorted(shader_times.items(), key=lambda p: -sum(p[1])):
+            print(f"  512x280 ps0={pair[0]} ps1={pair[1]} n={len(times)} "
+                  f"median={median(times) / 1000:.3f} ms per pass")
         print("  Medians per sampled batch")
         keys = ["passes", "draws", "pass_us", "depth_only_us", "multiple_color_us"]
         if any(b["untagged"] for b in batches):

@@ -7,6 +7,25 @@ from vulkan_passes import summarize
 
 
 class PassTests(unittest.TestCase):
+    def test_shader_pair_timing_requires_matching_pass_and_complete_batch(self):
+        pair = ("00000000000000FE", "0000000000000A00")
+        tag = f"VK HALF_RES_DRAW pass=0 ps0={pair[0]} ps1={pair[1]} us=840"
+        head = "VK PASSES count=1 limit=1024"
+        row = "VK PASS 0 512x280 c1 d1 draws=2 us=840"
+        samples = {}
+        rows, skipped = summarize([
+            head, tag, "unrelated log", row,
+            head, tag, row.replace("840", "841"),
+            head, tag, row.replace("280", "288"),
+            head, tag.replace("pass=0", "pass=1"), row,
+            head, tag, head, row,
+            "VK PASSES count=2 limit=1024", tag, row,
+            head, tag, row.replace("draws=2", "draws=1"),
+        ], min_draws=2, shader_times=samples)
+        self.assertEqual(len(rows), 5)
+        self.assertEqual(skipped, {"incomplete": 2, "below draw filter": 1})
+        self.assertEqual(samples, {pair: [840]})
+
     def test_gap_times_copy_totals_and_per_batch_peaks(self):
         rows, skipped = summarize([
             "I/rex: VK PASSES count=3 limit=1024 tail_us=42",

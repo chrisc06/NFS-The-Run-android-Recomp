@@ -59,6 +59,7 @@
 #if defined(__ANDROID__)
 #include "gpu/xenos/vulkan/android_hud.h"
 #include "gpu/xenos/vulkan/scene_rate.h"
+#include "gpu/xenos/vulkan/half_res_rate.h"
 #endif
 #include "gpu/xenos/vulkan/shader.h"
 #include "gpu/xenos/vulkan/tessellation_glsl.h"
@@ -3299,6 +3300,52 @@ bool VulkanPipelineCache::CreatePipeline(const PipelineCreationArguments& creati
                       depth_stencil_state.depthCompareOp != VK_COMPARE_OP_ALWAYS &&
                       scene_rate::HasSceneAttachments(description.render_pass_key.depth_and_color_used) &&
                       !creation_arguments.pixel_shader->GetShader().GetMemExportEMWritten();
+  static_assert(static_cast<u32>(xenos::ColorRenderTargetFormat::k_16_16_16_16) ==
+                half_res_rate::kFixedRGBA16);
+  static_assert(static_cast<u32>(xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT) ==
+                half_res_rate::kFloatRGBA16);
+  if (half_res_rate::ProbeEnabled() &&
+      command_processor_.GetVulkanSettings().profile_render_passes.Get()) {
+    half_res_rate::PipelineSignature hsig;
+    hsig.depth_and_color_used = description.render_pass_key.depth_and_color_used;
+    hsig.color_0_format = static_cast<u32>(description.render_pass_key.color_0_view_format);
+    hsig.samples = static_cast<u32>(multisample_state.rasterizationSamples);
+    hsig.depth_test_enable = depth_stencil_state.depthTestEnable != VK_FALSE;
+    hsig.depth_compare_always = depth_stencil_state.depthCompareOp == VK_COMPARE_OP_ALWAYS;
+    hsig.sample_shading_enable = multisample_state.sampleShadingEnable != VK_FALSE;
+    hsig.has_memexport =
+        creation_arguments.pixel_shader &&
+        creation_arguments.pixel_shader->GetShader().GetMemExportEMWritten() != 0;
+    hsig.has_pixel_shader = creation_arguments.pixel_shader != nullptr;
+    hsig.has_override_ps = fragment_shader_override;
+    hsig.ps_hash = creation_arguments.pixel_shader
+                       ? creation_arguments.pixel_shader->GetShader().GetUcodeDataHash()
+                       : 0;
+    if (half_res_rate::MatchesHalfRes64bppProbe(hsig)) {
+      static std::atomic<u32> probe_count{0};
+      const u32 n = probe_count.fetch_add(1, std::memory_order_relaxed);
+      if (n < 64) {
+        const u64 vs_hash = creation_arguments.vertex_shader
+                                ? creation_arguments.vertex_shader->GetShader().GetUcodeDataHash()
+                                : 0;
+        const bool blend_en =
+            color_blend_state.attachmentCount > 0 && color_blend_state.pAttachments &&
+            color_blend_state.pAttachments[0].blendEnable != VK_FALSE;
+        std::fprintf(stderr,
+                     "VK HALF_RES_PROBE #%u ps=%016llX vs=%016llX mask=%u cfmt0=%u dfmt=%u "
+                     "samples=%u dtest=%d dcmp=%u dwrite=%d blend=%d coarse=%d skip_depth=%d "
+                     "mali2x1=%d\n",
+                     n, static_cast<unsigned long long>(hsig.ps_hash),
+                     static_cast<unsigned long long>(vs_hash), hsig.depth_and_color_used,
+                     hsig.color_0_format, static_cast<u32>(description.render_pass_key.depth_format),
+                     hsig.samples, int(hsig.depth_test_enable),
+                     static_cast<u32>(depth_stencil_state.depthCompareOp),
+                     int(depth_stencil_state.depthWriteEnable != VK_FALSE), int(blend_en),
+                     int(coarse), int(half_res_rate::SkippedByDepthState(hsig)),
+                     int((props.mali_2x1_samples & multisample_state.rasterizationSamples) != 0));
+      }
+    }
+  }
   unsigned scene_rate = 0;
   if (coarse && props.set_scene_rate) {
     dynamic_states[dynamic_state.dynamicStateCount++] = VK_DYNAMIC_STATE_FRAGMENT_SHADING_RATE_KHR;

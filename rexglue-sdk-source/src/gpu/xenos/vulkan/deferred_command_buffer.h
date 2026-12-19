@@ -38,6 +38,13 @@ class DeferredCommandBuffer {
   struct PassSample {
     u32 width, height, colors, depth, draws;
     u32 stencil_from_color = 0, stencil_from_depth = 0;
+    u64 first_ps = 0, second_ps = 0;
+
+    void RecordDraw(u64 hash) {
+      if (draws == 0) first_ps = hash;
+      if (draws == 1) second_ps = hash;
+      ++draws;
+    }
   };
   struct PassTrace {
     static constexpr u32 kLimit = 1024;
@@ -131,9 +138,13 @@ class DeferredCommandBuffer {
   }
 
   void CmdVkBindPipeline(VkPipelineBindPoint pipeline_bind_point, VkPipeline pipeline,
-                         unsigned scene_rate = 0) {
-    auto& args = *reinterpret_cast<ArgsVkBindPipeline*>(
-        WriteCommand(Command::kVkBindPipeline, sizeof(ArgsVkBindPipeline)));
+                         unsigned scene_rate = 0, u64 profile_ps = 0) {
+    // The optional trailing hash travels with the bind if the stream is reordered.
+    // Normal binds retain their original size.
+    auto* data = static_cast<u8*>(WriteCommand(
+        Command::kVkBindPipeline, sizeof(ArgsVkBindPipeline) + (profile_ps ? sizeof(u64) : 0)));
+    if (profile_ps) std::memcpy(data + sizeof(ArgsVkBindPipeline), &profile_ps, sizeof(u64));
+    auto& args = *reinterpret_cast<ArgsVkBindPipeline*>(data);
     args.pipeline_bind_point = pipeline_bind_point;
     args.scene_rate = scene_rate;
     args.pipeline = pipeline;

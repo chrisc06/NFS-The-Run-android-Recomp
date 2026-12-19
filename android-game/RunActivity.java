@@ -316,6 +316,8 @@ public final class RunActivity extends SDLActivity {
                     testedDevice && getIntent().getBooleanExtra("batchExports", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_BATCH_TERRAIN",
                     testedDevice && getIntent().getBooleanExtra("batchTerrain", false) ? "1" : "0", true);
+            android.system.Os.setenv("NFS_PROBE_HALF_RES_PASS",
+                    testedDevice && getIntent().getBooleanExtra("probeHalfRes", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_MIX_BLOCKS",
                     testedDevice && getIntent().getBooleanExtra("mixBlocks", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_STEREO_RAMP",
