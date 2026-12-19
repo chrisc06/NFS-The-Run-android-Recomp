@@ -299,6 +299,7 @@ class VulkanCommandProcessor : public CommandProcessor {
   void OnGammaRampPWLValueWritten() override;
 #if defined(__ANDROID__)
   void PrepareForWait(bool is_memory = false, u32 address = 0, u32 attempt = 0) override;
+  void FlushPendingExports();
 #endif
   void OnPrimaryBufferEnd() override;
 

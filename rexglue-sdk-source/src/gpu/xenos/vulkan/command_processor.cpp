@@ -2066,8 +2066,8 @@ void VulkanCommandProcessor::ShutdownContext() {
   // Draining may submit one last batch and start the worker. Join it afterwards.
   AwaitAllQueueOperationsCompletion();
 #if defined(__ANDROID__)
-  // On device loss these jobs never acquired a fence. They own no terrain gates.
-  pending_exports_.clear();
+  export_batch::CancelUnsubmitted(pending_exports_,
+                                  [](u32 address) { FinishTerrainReadback(address); });
 #endif
   if (marker_worker_.joinable()) {
     {
@@ -3810,7 +3810,7 @@ void VulkanCommandProcessor::SetScissor(const VkRect2D& scissor) {
 }
 
 #if defined(__ANDROID__)
-void VulkanCommandProcessor::PrepareForWait(bool is_memory, u32 address, u32 attempt) {
+void VulkanCommandProcessor::FlushPendingExports() {
   // Before an idle ring or WAIT_REG_MEM, make sure the GPU can actually
   // produce the bytes the guest may be waiting for. Never wait on the CPU here.
   if (submission_open_ && !pending_exports_.empty() &&
@@ -3821,11 +3821,23 @@ void VulkanCommandProcessor::PrepareForWait(bool is_memory, u32 address, u32 att
     // idle loop after a failed flush would leave both threads waiting forever.
     REXGPU_FATAL("Unable to submit pending Vulkan exports before a guest wait");
   }
+}
+
+void VulkanCommandProcessor::PrepareForWait(bool is_memory, u32 address, u32 attempt) {
+  FlushPendingExports();
   CommandProcessor::PrepareForWait(is_memory, address, attempt);
 }
 #endif
 
 void VulkanCommandProcessor::OnPrimaryBufferEnd() {
+#if defined(__ANDROID__)
+  // A CPU terrain reader may already be waiting on the map. Don't let
+  // unrelated pipeline compilation delay this submission past ring writeback.
+  if (export_batch::HasTerrain(pending_exports_)) {
+    FlushPendingExports();
+    return;
+  }
+#endif
   if (GetVulkanSettings().submit_on_primary_buffer_end.Get() && submission_open_ &&
       CanEndSubmissionImmediately()) {
     EndSubmission(false);
@@ -4866,12 +4878,13 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size,
         queued == &transfer_exports_[transfers_issued_ % transfer_exports_.size()];
     if (export_batch::Enabled()) {
       // Flush before the next write could wrap onto a slot in this submission.
-      // Terrain readers can already be waiting for this specific map.
+      // Optionally share the fence for terrain maps within this primary buffer.
       const auto& next = transfer
           ? transfer_exports_[(transfers_issued_ + 1) % transfer_exports_.size()]
           : queued_exports_[queued_export_index_ % QueuedExportSlots()];
       defer = export_batch::CanDefer(terrain_map, pending_exports_.size(),
-                                      next.submission, GetCurrentSubmission());
+                                      next.submission, GetCurrentSubmission(),
+                                      export_batch::TerrainEnabled());
     }
 #endif
     if (!defer) {
@@ -5211,6 +5224,8 @@ bool VulkanCommandProcessor::IssueCopyReadbackResolvePath() {
       auto& slot = transfer_exports_[transfers_issued_ % transfer_exports_.size()];
       memexport_ranges_.clear();
       memexport_ranges_.emplace_back(written_address >> 2, written_length);
+      // A successful enqueue transfers one gate to the command thread, then
+      // to the worker on submit. On failure it remains the caller's to release.
       BeginTerrainReadback(written_address);
       const bool queued =
           IssueDrawMemexportReadbackFullPath(written_length, nullptr, &slot, true);

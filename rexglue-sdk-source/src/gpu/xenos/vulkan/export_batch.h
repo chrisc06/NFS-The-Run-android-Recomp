@@ -18,9 +18,39 @@ inline bool Enabled() {
 #endif
 }
 
+inline bool TerrainEnabled() {
+#if defined(__ANDROID__)
+  static const bool enabled = [] {
+    const char* flag = std::getenv("NFS_BATCH_TERRAIN");
+    return flag && flag[0] == '1' && !flag[1];
+  }();
+  return Enabled() && enabled;
+#else
+  return false;
+#endif
+}
+
 constexpr bool CanDefer(bool terrain_map, std::size_t pending, std::uint64_t next_slot,
-                        std::uint64_t submission) {
-  return !terrain_map && pending < 14 && next_slot < submission;
+                        std::uint64_t submission, bool batch_terrain = false) {
+  return (!terrain_map || batch_terrain) && pending < 14 && next_slot < submission;
+}
+
+template <typename Pending>
+bool HasTerrain(const Pending& pending) {
+  for (const auto& job : pending) {
+    if (job.terrain_map) return true;
+  }
+  return false;
+}
+
+// Only at teardown, when a failed submission will never be retried. Published
+// jobs have already left this list and release their own gates on the worker.
+template <typename Pending, typename Finish>
+void CancelUnsubmitted(Pending& pending, Finish finish) {
+  for (const auto& job : pending) {
+    if (job.terrain_map) finish(job.address);
+  }
+  pending.clear();
 }
 
 // Only retry before any render pass or queue state has been finalized.
