@@ -1064,7 +1064,7 @@ u32 VulkanTextureCache::GetMaxHostTextureDepthOrArraySize(xenos::DataDimension d
 }
 
 std::unique_ptr<TextureCache::Texture> VulkanTextureCache::CreateTexture(TextureKey key) {
-  VkFormat formats[] = {VK_FORMAT_UNDEFINED, VK_FORMAT_UNDEFINED};
+  VkFormat formats[3] = {};
   const HostFormatPair& host_format = GetHostFormatPair(key);
   if (host_format.format_signed.format == VK_FORMAT_UNDEFINED) {
     formats[0] = host_format.format_unsigned.format;
@@ -1135,6 +1135,13 @@ std::unique_ptr<TextureCache::Texture> VulkanTextureCache::CreateTexture(Texture
       formats[0] == VK_FORMAT_R16G16B16A16_SFLOAT && formats[1] == VK_FORMAT_UNDEFINED &&
       scene_reload::Matches(true, base, static_cast<u32>(key.endianness),
                             key.GetWidth(), key.GetHeight());
+  const bool reload_fixed = reload_fixed_supported_ && simple && !key.signed_separate &&
+      key.format == xenos::TextureFormat::k_16_16_16_16 &&
+      formats[0] == VK_FORMAT_R16G16B16A16_UNORM && formats[1] == VK_FORMAT_R16G16B16A16_SNORM &&
+      host_format.format_unsigned.load_shader == kLoadShaderIndex64bpb &&
+      host_format.format_signed.load_shader == kLoadShaderIndex64bpb &&
+      scene_reload::MatchesFixed(base, static_cast<u32>(key.endianness),
+                                 key.GetWidth(), key.GetHeight());
   const bool reload_rgba = reload_rgba_ && simple && !key.signed_separate &&
       key.format == xenos::TextureFormat::k_8_8_8_8 && formats[0] == VK_FORMAT_R8G8B8A8_UNORM &&
       scene_reload::Matches(false, base, static_cast<u32>(key.endianness),
@@ -1143,10 +1150,11 @@ std::unique_ptr<TextureCache::Texture> VulkanTextureCache::CreateTexture(Texture
       key.format == xenos::TextureFormat::k_24_8_FLOAT && formats[0] == VK_FORMAT_R32_SFLOAT &&
       scene_reload::MatchesDepth(base, static_cast<u32>(key.endianness),
                                  key.GetWidth(), key.GetHeight());
-  const bool reload = reload_rgba || reload_hdr || reload_depth;
-  if (reload_hdr) {
-    // Store exact half-float bits through a UINT view, sample through SFLOAT.
-    formats[1] = VK_FORMAT_R16G16B16A16_UINT;
+  const bool reload_rgba16 = reload_hdr || reload_fixed;
+  const bool reload = reload_rgba || reload_rgba16 || reload_depth;
+  if (reload_rgba16) {
+    // Store raw lanes through UINT. Keep both UNORM and SNORM views for fixed data.
+    formats[reload_fixed ? 2 : 1] = VK_FORMAT_R16G16B16A16_UINT;
     image_create_info.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
   }
   bool fused_storage = depth || color || reload;
@@ -1162,7 +1170,7 @@ std::unique_ptr<TextureCache::Texture> VulkanTextureCache::CreateTexture(Texture
     image_create_info_last = reinterpret_cast<VkImageCreateInfo*>(&image_format_list_create_info);
     image_format_list_create_info.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO;
     image_format_list_create_info.pNext = nullptr;
-    image_format_list_create_info.viewFormatCount = 2;
+    image_format_list_create_info.viewFormatCount = reload_fixed ? 3u : 2u;
     image_format_list_create_info.pViewFormats = formats;
   }
 
@@ -1179,6 +1187,9 @@ std::unique_ptr<TextureCache::Texture> VulkanTextureCache::CreateTexture(Texture
     if (reload_hdr) {
       image_create_info.flags &= ~VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
       image_create_info.pNext = nullptr;
+    } else if (reload_fixed && image_create_info.pNext) {
+      // Restore the original mutable UNORM/SNORM pair for a normal upload.
+      image_format_list_create_info.viewFormatCount = 2;
     }
     if (vmaCreateImage(vma_allocator_, &image_create_info, &allocation_create_info, &image,
                        &allocation, nullptr)) {
@@ -1193,7 +1204,7 @@ std::unique_ptr<TextureCache::Texture> VulkanTextureCache::CreateTexture(Texture
     info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     info.image = image;
     info.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    info.format = reload_hdr ? VK_FORMAT_R16G16B16A16_UINT : formats[0];
+    info.format = reload_rgba16 ? VK_FORMAT_R16G16B16A16_UINT : formats[0];
     info.subresourceRange = gpu::vulkan::objects::BuildSubresourceRange();
     VkImageView view = VK_NULL_HANDLE;
     if (vulkan_device->GetFunctions().vkCreateImageView(
@@ -1302,6 +1313,8 @@ void VulkanTextureCache::InitializeReload(VkDescriptorSetLayout storage_buffer) 
   if (supports(VK_FORMAT_R16G16B16A16_SFLOAT) && supports(VK_FORMAT_R16G16B16A16_UINT)) {
     reload_hdr_ = gpu::vulkan::objects::CreateComputePipeline(
         device, layout, shaders::kHdrReloadCS, sizeof(shaders::kHdrReloadCS));
+    reload_fixed_supported_ = reload_hdr_ && supports(VK_FORMAT_R16G16B16A16_UNORM) &&
+                              supports(VK_FORMAT_R16G16B16A16_SNORM);
   }
   if (supports(VK_FORMAT_R32_SFLOAT)) {
     reload_depth_ = gpu::vulkan::objects::CreateComputePipeline(
@@ -1311,16 +1324,17 @@ void VulkanTextureCache::InitializeReload(VkDescriptorSetLayout storage_buffer) 
 
 bool VulkanTextureCache::TryReload(VulkanTexture& target, LoadShaderIndex load_shader) {
   const auto key = target.GetKey();
-  const bool hdr = key.format == xenos::TextureFormat::k_16_16_16_16_FLOAT;
+  const bool fixed = key.format == xenos::TextureFormat::k_16_16_16_16;
+  const bool rgba16 = fixed || key.format == xenos::TextureFormat::k_16_16_16_16_FLOAT;
   const bool depth = key.format == xenos::TextureFormat::k_24_8_FLOAT;
   const LoadShaderIndex expected = depth ? kLoadShaderIndexDepthFloat
-                                         : (hdr ? kLoadShaderIndex64bpb : kLoadShaderIndex32bpb);
+                                         : (rgba16 ? kLoadShaderIndex64bpb : kLoadShaderIndex32bpb);
   if (load_shader != expected) return false;
   const u32 width = key.GetWidth(), height = key.GetHeight();
   const u32 bytes = target.GetGuestBaseSize();
-  const VkPipeline pipeline = depth ? reload_depth_ : (hdr ? reload_hdr_ : reload_rgba_);
+  const VkPipeline pipeline = depth ? reload_depth_ : (rgba16 ? reload_hdr_ : reload_rgba_);
   if (!pipeline || target.IsForceLoad3DTiling() ||
-      !scene_reload::HasTiledLayout(hdr, width, height,
+      !scene_reload::HasTiledLayout(rgba16, width, height,
                                    target.GetGuestLayout().base.row_pitch_bytes, bytes)) {
     return false;
   }
@@ -1366,15 +1380,15 @@ bool VulkanTextureCache::TryReload(VulkanTexture& target, LoadShaderIndex load_s
   command_processor_.BindExternalComputePipeline(pipeline);
   auto& cmd = command_processor_.GetDeferredCommandBuffer();
   cmd.CmdVkBindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, reload_layout_, 0, 2, sets, 0, nullptr);
-  if (hdr) {
+  if (rgba16) {
     const u32 pitch = width / 32;
     cmd.CmdVkPushConstants(reload_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pitch), &pitch);
   }
   cmd.CmdVkDispatch(width / 8, height / 8, 1);
-  const u32 hits = ++reload_counts_[depth ? 2 : (hdr ? 1 : 0)];
+  const u32 hits = ++reload_counts_[fixed ? 3 : depth ? 2 : rgba16 ? 1 : 0];
   if (hits <= 6 || (hits % 1024) == 0) {
     std::fprintf(stderr, "VK RELOAD bpp=%u n=%u base=%08X size=%ux%u bytes=%u\n",
-                 hdr ? 64 : 32, hits, base, width, height, bytes);
+                 rgba16 ? 64 : 32, hits, base, width, height, bytes);
   }
   return true;
 }

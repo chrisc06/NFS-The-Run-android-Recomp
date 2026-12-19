@@ -29,15 +29,23 @@ constexpr bool Matches(bool hdr, std::uint32_t base, std::uint32_t endian,
                          (base == 0x0D8A5000 && width == 256 && height == 128));
 }
 
+// These two fixed RGBA16 surfaces use the same tiled 64-bit layout as HDR.
+// The first address also carries depth data under a different texture key.
+constexpr bool MatchesFixed(std::uint32_t base, std::uint32_t endian,
+                            std::uint32_t width, std::uint32_t height) {
+  return (base == 0x0DA25000 || base == 0x0DB65000) && endian == 1 &&
+         width == 512 && height == 280;
+}
+
 // Only the scene's D24FS8 texture. The shadow cascades use D24S8 UNORM.
 constexpr bool MatchesDepth(std::uint32_t base, std::uint32_t endian,
                             std::uint32_t width, std::uint32_t height) {
   return base == 0x0FEC0000 && endian == 2 && width == 1024 && height == 560;
 }
 
-constexpr bool HasTiledLayout(bool hdr, std::uint32_t width, std::uint32_t height,
+constexpr bool HasTiledLayout(bool rgba16, std::uint32_t width, std::uint32_t height,
                               std::uint32_t pitch, std::uint32_t bytes) {
-  return pitch == width * (hdr ? 8u : 4u) && bytes == pitch * ((height + 31u) & ~31u);
+  return pitch == width * (rgba16 ? 8u : 4u) && bytes == pitch * ((height + 31u) & ~31u);
 }
 
 }  // namespace rex::gpu::vulkan::scene_reload

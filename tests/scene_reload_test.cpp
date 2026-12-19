@@ -20,6 +20,17 @@ int main() {
   static_assert(Matches(true, 0x0D8E5000, 1, 512, 280));
   static_assert(Matches(true, 0x0D8A5000, 1, 256, 128));
   static_assert(!Matches(true, 0x0D8A5000, 1, 256, 144));
+  static_assert(MatchesFixed(0x0DA25000, 1, 512, 280));
+  static_assert(MatchesFixed(0x0DB65000, 1, 512, 280));
+  static_assert(!MatchesFixed(0x0DA25000, 2, 512, 280));
+  static_assert(!MatchesFixed(0x0DA26000, 1, 512, 280));
+  static_assert(!MatchesFixed(0x0D8E5000, 1, 512, 280));
+  static_assert(!MatchesFixed(0x0DB65000, 1, 256, 280));
+  static_assert(!MatchesFixed(0x0DB65000, 1, 512, 288));
+  static_assert(!MatchesFixed(0x0DB65000, 1, 256, 140));
+  static_assert(!Matches(true, 0x0DA25000, 1, 512, 280));
+  static_assert(!HasTiledLayout(true, 512, 280, 4096, 4096 * 280));
+  static_assert(!HasTiledLayout(true, 512, 280, 2048, 2048 * 288));
   constexpr unsigned depth = 0x0FEC0000;
   static_assert(MatchesDepth(depth, 2, 1024, 560));
   static_assert(!MatchesDepth(scene, 2, 1024, 560));

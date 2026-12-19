@@ -348,7 +348,8 @@ class VulkanTextureCache final : public TextureCache {
   VkPipeline reload_rgba_ = VK_NULL_HANDLE;
   VkPipeline reload_hdr_ = VK_NULL_HANDLE;
   VkPipeline reload_depth_ = VK_NULL_HANDLE;
-  u32 reload_counts_[3] = {};
+  bool reload_fixed_supported_ = false;
+  u32 reload_counts_[4] = {};
 
   bool color_storage_supported_ = false;
   // Include overlapping shadow mip tails and eligible full-size color images.
