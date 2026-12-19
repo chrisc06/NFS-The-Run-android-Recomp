@@ -306,6 +306,8 @@ public final class RunActivity extends SDLActivity {
             android.system.Os.setenv("NFS_FRAME_PACING_60",
                     testedDevice && getIntent().getIntExtra("frameLimit", 60) == 60
                     && getIntent().getBooleanExtra("pacing60", true) ? "1" : "0", true);
+            android.system.Os.setenv("NFS_FRAME_DT",
+                    testedDevice && getIntent().getBooleanExtra("variableDt", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_MIX_BLOCKS",
                     testedDevice && getIntent().getBooleanExtra("mixBlocks", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_STEREO_RAMP",

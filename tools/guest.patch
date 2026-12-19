@@ -1770,3 +1770,45 @@ diff --git a/pc/generated/nfs_splash/nfs_the_run_recomp.1.cpp b/pc/generated/nfs
 +    if (ctx.cr6.lt) wait.Poll(ctx.r10.u32 - ctx.r11.u32);
 +#endif
  	if (ctx.cr6.lt) goto loc_830DC300;
+diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.66.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.66.cpp
+--- a/pc/generated/nfs_main/nfs_the_run_recomp.66.cpp
++++ b/pc/generated/nfs_main/nfs_the_run_recomp.66.cpp
+@@ -1 +1,4 @@
++#if defined(__ANDROID__)
++#include "src/frame_pacing.h"
++#endif
+ #include "nfs_the_run_funcs.66.h"
+@@ -794,2 +797,5 @@
+ 	ctx.r29.u64 = REX_LOAD_U8(ctx.r11.u32 + 64);
++#if defined(__ANDROID__)
++	if (nfs::pacing::FrameDeltaEnabled()) ctx.r29.u64 = 1;
++#endif
+ 	// beq cr6,0x82cff114
+diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.80.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.80.cpp
+--- a/pc/generated/nfs_main/nfs_the_run_recomp.80.cpp
++++ b/pc/generated/nfs_main/nfs_the_run_recomp.80.cpp
+@@ -1 +1,4 @@
++#if defined(__ANDROID__)
++#include "src/frame_pacing.h"
++#endif
+ #include "nfs_the_run_funcs.80.h"
+@@ -894,2 +897,5 @@
+ 	ctx.r23.u64 = REX_LOAD_U8(ctx.r10.u32 + 64);
++#if defined(__ANDROID__)
++	if (nfs::pacing::FrameDeltaEnabled()) ctx.r23.u64 = 1;
++#endif
+ 	// beq cr6,0x82d19918
+diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.220.cpp b/pc/generated/nfs_main/nfs_the_run_recomp.220.cpp
+--- a/pc/generated/nfs_main/nfs_the_run_recomp.220.cpp
++++ b/pc/generated/nfs_main/nfs_the_run_recomp.220.cpp
+@@ -1 +1,4 @@
++#if defined(__ANDROID__)
++#include "src/frame_pacing.h"
++#endif
+ #include "nfs_the_run_funcs.220.h"
+@@ -1741,2 +1744,5 @@
+ 	ctx.r11.u64 = REX_LOAD_U8(ctx.r11.u32 + 64);
++#if defined(__ANDROID__)
++	if (nfs::pacing::FrameDeltaEnabled()) ctx.r11.u64 = 1;
++#endif
+ 	// cmplwi r11,0

@@ -24,6 +24,18 @@ inline bool Enabled() {
   return enabled;
 }
 
+// The engine's frame-delta path advances the world on renders that fall
+// between timer ticks. Override just the update routines' local flag.
+// Changing the shared setting would also select a different timer mode.
+constexpr bool UseFrameDelta(bool elapsed_clock, const char* option) {
+  return elapsed_clock && option && option[0] == '1' && option[1] == '\0';
+}
+
+inline bool FrameDeltaEnabled() {
+  static const bool enabled = UseFrameDelta(Enabled(), std::getenv("NFS_FRAME_DT"));
+  return enabled;
+}
+
 // Profiling only. Compare unscaled elapsed time and simulation ticks with wall time,
 // independently of how many buffers Vulkan submits. Start over on timer resets.
 inline void Sample(std::uint32_t timer, std::uint32_t tick, double elapsed,
