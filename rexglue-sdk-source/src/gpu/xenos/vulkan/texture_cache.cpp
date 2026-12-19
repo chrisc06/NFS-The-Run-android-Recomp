@@ -390,6 +390,7 @@ const VulkanTextureCache::HostFormatPair VulkanTextureCache::kHostFormatDXT5AUna
     false};
 
 VulkanTextureCache::~VulkanTextureCache() {
+  if (paired_watch_) GetSharedMemory().UnregisterGlobalWatch(paired_watch_);
   const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
   const VkDevice device = vulkan_device->GetDevice();
@@ -1216,7 +1217,9 @@ std::unique_ptr<TextureCache::Texture> VulkanTextureCache::CreateTexture(Texture
       shadow_storage_supported_ &&
       (shadow::Overlaps(base, texture->GetGuestBaseSize()) ||
        shadow::Overlaps(static_cast<u32>(key.mip_page) << 12, texture->GetGuestMipsSize()));
-  if (shadow_overlap || (color && fused_storage)) {
+  const bool paired = reload_rgba && texture->reload_view && scene_color::PairedBase(base) &&
+                      scene_color::PairedEnabled();
+  if (shadow_overlap || (color && fused_storage) || paired) {
     texture->fused_tracked = true;
     fused_textures_.push_back(texture.get());
   }
@@ -1224,7 +1227,7 @@ std::unique_ptr<TextureCache::Texture> VulkanTextureCache::CreateTexture(Texture
 }
 
 VulkanTextureCache::FusedWrite VulkanTextureCache::BeginFusedWrite(u32 base, u32 endian,
-                                                                 bool depth) {
+                                                                 bool depth, bool paired) {
   VulkanTexture* target = nullptr;
   const u32 bytes = depth ? shadow::kBytes : scene_color::kBytes;
   const u32 pitch = (depth ? shadow::kSize : scene_color::kWidth) * 4;
@@ -1242,7 +1245,9 @@ VulkanTextureCache::FusedWrite VulkanTextureCache::BeginFusedWrite(u32 base, u32
       // MarkRangeAsResolved will invalidate it via the ordinary guest memory watch.
       continue;
     }
-    if (target || !tex->fused_storage || tex_base != base ||
+    const bool compatible = paired ? tex->reload_view && !tex->IsForceLoad3DTiling()
+                                   : tex->fused_storage;
+    if (target || !compatible || tex_base != base ||
         static_cast<u32>(key.endianness) != endian || tex->GetGuestBaseSize() != bytes ||
         tex->GetGuestLayout().base.row_pitch_bytes != pitch ||
         tex->IsUnused() || tex->GetOutdatedMask()) {
@@ -1251,7 +1256,8 @@ VulkanTextureCache::FusedWrite VulkanTextureCache::BeginFusedWrite(u32 base, u32
     target = tex;
   }
   if (!target) return {};
-  VkImageView view = target->GetView(false, xenos::REXGPU_SWIZZLE_RGBA, false);
+  VkImageView view = paired ? target->reload_view
+                            : target->GetView(false, xenos::REXGPU_SWIZZLE_RGBA, false);
   if (!view) return {};
   target->MarkAsUsed();
   const auto old_usage = target->SetUsage(VulkanTexture::Usage::kComputeWrite);
@@ -1276,6 +1282,24 @@ bool VulkanTextureCache::CommitScaledResolveMemory(u32 start_unscaled, u32 lengt
     return false;
   }
   return AllocateScaledResolveBuffer(start_scaled, length_scaled);
+}
+
+void VulkanTextureCache::FinishPairedWrite(Texture& target, u32 base, u32 bytes) {
+  // A CPU write can land even between the GPU invalidation and marking
+  // its pages valid. Keep watching until the ordinary texture watch is back.
+  auto& memory = GetSharedMemory();
+  {
+    auto lock = memory.AcquireLock();
+    if (paired_watch_ && !target.IsBaseOutdated(lock)) {
+      paired_update_ = u32(target.GetKey().base_page) << 12;
+    }
+  }
+  MarkRangeAsResolved(base, bytes);
+  auto lock = memory.AcquireLock();
+  if (paired_update_) {
+    paired_update_ = 0;
+    target.UpdateAndWatch(lock);
+  }
 }
 
 void VulkanTextureCache::InitializeReload(VkDescriptorSetLayout storage_buffer) {
@@ -2899,6 +2923,13 @@ bool VulkanTextureCache::Initialize() {
   REX_ASSERT(load_descriptor_set_layout_storage_buffer != VK_NULL_HANDLE);
   if (scene_reload::Enabled() && !IsDrawResolutionScaled()) {
     InitializeReload(load_descriptor_set_layout_storage_buffer);
+    if (reload_rgba_ && scene_color::PairedEnabled()) {
+      paired_watch_ = GetSharedMemory().RegisterGlobalWatch(
+          [](void* context, u32 first, u32 last, bool gpu) {
+            auto& base = *static_cast<u32*>(context);
+            if (!gpu && scene_color::OverlapsPair(base, first, last)) base = 0;
+          }, &paired_update_);
+    }
   }
   load_descriptor_set_layouts[kLoadDescriptorSetIndexDestination] =
       load_descriptor_set_layout_storage_buffer;

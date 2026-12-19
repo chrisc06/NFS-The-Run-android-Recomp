@@ -142,7 +142,8 @@ class VulkanTextureCache final : public TextureCache {
     VkImageView view = VK_NULL_HANDLE;
     Texture* texture = nullptr;
   };
-  FusedWrite BeginFusedWrite(u32 base, u32 endian, bool depth);
+  FusedWrite BeginFusedWrite(u32 base, u32 endian, bool depth, bool paired = false);
+  void FinishPairedWrite(Texture& target, u32 base, u32 bytes);
 
  protected:
   bool IsSignedVersionSeparateForFormat(TextureKey key) const override;
@@ -354,6 +355,9 @@ class VulkanTextureCache final : public TextureCache {
   bool color_storage_supported_ = false;
   // Include overlapping shadow mip tails and eligible full-size color images.
   std::vector<VulkanTexture*> fused_textures_;
+  SharedMemory::GlobalWatchHandle paired_watch_ = nullptr;
+  // Protected by the shared-memory watch lock.
+  u32 paired_update_ = 0;
 
   VulkanCommandProcessor& command_processor_;
   VkPipelineStageFlags guest_shader_pipeline_stages_;

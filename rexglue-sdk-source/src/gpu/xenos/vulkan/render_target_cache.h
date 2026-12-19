@@ -797,7 +797,7 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
    */
   VkPipeline GetDumpPipeline(DumpPipelineKey key);
   VkPipeline GetDirectResolvePipeline(DirectResolvePipelineKey key);
-  enum class FusedPass { kShadow, kColor, kHalf, kPost, kHdr };
+  enum class FusedPass { kShadow, kColor, kHalf, kPost, kHdr, kPaired };
   void InitializeFusedResolve(FusedPass pass);
   bool TryFusedResolve(const draw_state::ResolveRequest& resolve_info,
                        VulkanSharedMemory& shared_memory, VulkanTextureCache& texture_cache);
@@ -868,6 +868,7 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   };
   FusedResolve fused_shadow_{"SHADOW"}, fused_color_{"COLOR"};
   FusedResolve fused_half_{"HALF"}, fused_post_{"POST"}, fused_hdr_{"HDR"};
+  FusedResolve fused_paired_{"PAIRED"};
   std::unordered_map<DirectResolvePipelineKey, VkPipeline, DirectResolvePipelineKey::Hasher>
       direct_resolve_pipelines_;
 

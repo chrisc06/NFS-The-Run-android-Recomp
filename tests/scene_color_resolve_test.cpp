@@ -13,6 +13,20 @@ int main() {
   static_assert(kHalfExtent == 0x230000 && kHalfOffset == 0x10000);
   static_assert(!IsHalfBase(0x0CDA5000) && !IsHalfBase(0x0D8E5000));
   static_assert(!IsHalfBase(kIntermediate) && !IsHalfBase(kPresentation));
+  static_assert(!PairedBase(0x0CFE5000) && !PairedBase(0x0CFF5000));
+  static_assert(!PairedBase(0x0D225000) && !PairedBase(0x0D235000));
+  static_assert(!PairedBase(0x0D8E5000) && !PairedBase(kPresentation));
+  for (auto base : {0x0D465000u, 0x0D6A5000u}) {
+    assert(PairedBase(base) == base);
+    assert(!OverlapsPair(0, 0, 0xFFFFFFFFu));
+    assert(!OverlapsPair(base, 0, base - 1));
+    assert(!OverlapsPair(base, base + kBytes, 0xFFFFFFFFu));
+    assert(OverlapsPair(base, base - 4096, base));
+    assert(OverlapsPair(base, base + kBytes - 1, base + kBytes));
+    assert(OverlapsPair(base, base + kHalfOffset, base + kHalfOffset + 4095));
+    assert(PairedBase(base + kHalfOffset) == base);
+    assert(!PairedBase(base + 4096) && !PairedBase(base + kHalfOffset - 4096));
+  }
   for (auto base : {0x0CFE5000u, 0x0CFF5000u, 0x0D225000u, 0x0D235000u,
                     0x0D465000u, 0x0D475000u, 0x0D6A5000u, 0x0D6B5000u}) {
     assert(!IsHalfBase(base + 4096) && !IsHalfBase(base - 4096));

@@ -40,6 +40,28 @@ constexpr bool IsHalfBase(std::uint32_t base) {
   return offset == 0 || offset == kHalfOffset;
 }
 
+// Only the two RGBA8 surfaces outside the aliased full HDR allocation.
+// A zero result keeps the regular buffer-only resolve.
+constexpr std::uint32_t PairedBase(std::uint32_t base) {
+  if (base == 0x0D465000 || base == 0x0D465000 + kHalfOffset) return 0x0D465000;
+  if (base == 0x0D6A5000 || base == 0x0D6A5000 + kHalfOffset) return 0x0D6A5000;
+  return 0;
+}
+
+// The global memory watch reports inclusive byte ranges. Zero means idle.
+constexpr bool OverlapsPair(std::uint32_t surface, std::uint32_t first, std::uint32_t last) {
+  return surface && first < surface + kBytes && last >= surface;
+}
+
+inline bool PairedEnabled() {
+#if defined(__ANDROID__)
+  const char* mode = std::getenv("NFS_PAIRED_HALVES");
+  return mode && mode[0] == '1' && !mode[1] && HalvesEnabled();
+#else
+  return false;
+#endif
+}
+
 constexpr bool IsHalfCopy(std::uint32_t base, std::uint32_t start, std::uint32_t length,
                           std::uint32_t width, std::uint32_t height, std::uint32_t pitch_tiles,
                           std::uint32_t x, std::uint32_t y, std::uint32_t endian) {
