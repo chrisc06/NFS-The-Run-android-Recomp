@@ -23,6 +23,7 @@
 #include <rex/platform/perf.h>
 #include <rex/xenos/texture.h>
 #include "gpu/xenos/vulkan/command_processor.h"
+#include "gpu/xenos/vulkan/scene_color_resolve.h"
 #include "gpu/xenos/vulkan/shadow_resolve.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
 #include "gpu/xenos/vulkan/texture_cache.h"
@@ -1107,14 +1108,21 @@ std::unique_ptr<TextureCache::Texture> VulkanTextureCache::CreateTexture(Texture
   image_create_info.samples = VK_SAMPLE_COUNT_1_BIT;
   image_create_info.tiling = VK_IMAGE_TILING_OPTIMAL;
   image_create_info.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-  bool shadow_storage = shadow_storage_supported_ &&
-                        shadow::IsCascade(static_cast<u32>(key.base_page) << 12) &&
-                        key.dimension == xenos::DataDimension::k2DOrStacked &&
-                        key.format == xenos::TextureFormat::k_24_8 && key.tiled &&
-                        formats[0] == VK_FORMAT_R32_SFLOAT && !key.scaled_resolve &&
-                        !key.mip_max_level && depth_or_array_size == 1 &&
-                        key.GetWidth() == shadow::kSize && key.GetHeight() == shadow::kSize;
-  if (shadow_storage) image_create_info.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+  const u32 base = static_cast<u32>(key.base_page) << 12;
+  const bool simple = key.dimension == xenos::DataDimension::k2DOrStacked &&
+                      key.tiled && !key.scaled_resolve && !key.mip_max_level &&
+                      depth_or_array_size == 1;
+  const bool color = color_storage_supported_ && simple &&
+                     scene_color::Matches(base, static_cast<u32>(key.endianness)) &&
+                     key.format == xenos::TextureFormat::k_8_8_8_8 &&
+                     formats[0] == VK_FORMAT_R8G8B8A8_UNORM &&
+                     key.GetWidth() == scene_color::kWidth && key.GetHeight() == scene_color::kHeight;
+  const bool depth = shadow_storage_supported_ && simple && shadow::IsCascade(base) &&
+                     key.format == xenos::TextureFormat::k_24_8 &&
+                     formats[0] == VK_FORMAT_R32_SFLOAT && key.GetWidth() == shadow::kSize &&
+                     key.GetHeight() == shadow::kSize;
+  bool fused_storage = depth || color;
+  if (fused_storage) image_create_info.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
   image_create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
   image_create_info.queueFamilyIndexCount = 0;
   image_create_info.pQueueFamilyIndices = nullptr;
@@ -1137,8 +1145,8 @@ std::unique_ptr<TextureCache::Texture> VulkanTextureCache::CreateTexture(Texture
   VmaAllocation allocation;
   if (vmaCreateImage(vma_allocator_, &image_create_info, &allocation_create_info, &image,
                      &allocation, nullptr)) {
-    if (!shadow_storage) return nullptr;
-    shadow_storage = false;
+    if (!fused_storage) return nullptr;
+    fused_storage = false;
     image_create_info.usage &= ~VK_IMAGE_USAGE_STORAGE_BIT;
     if (vmaCreateImage(vma_allocator_, &image_create_info, &allocation_create_info, &image,
                        &allocation, nullptr)) {
@@ -1147,32 +1155,40 @@ std::unique_ptr<TextureCache::Texture> VulkanTextureCache::CreateTexture(Texture
   }
 
   auto texture = std::make_unique<VulkanTexture>(*this, key, image, allocation);
-  texture->shadow_storage = shadow_storage;
-  if (shadow_storage_supported_ &&
-      (shadow::Overlaps(static_cast<u32>(key.base_page) << 12, texture->GetGuestBaseSize()) ||
-       shadow::Overlaps(static_cast<u32>(key.mip_page) << 12, texture->GetGuestMipsSize()))) {
-    texture->shadow_overlap = true;
-    shadow_overlaps_.push_back(texture.get());
+  texture->fused_storage = fused_storage;
+  const bool shadow_overlap =
+      shadow_storage_supported_ &&
+      (shadow::Overlaps(base, texture->GetGuestBaseSize()) ||
+       shadow::Overlaps(static_cast<u32>(key.mip_page) << 12, texture->GetGuestMipsSize()));
+  if (shadow_overlap || (color && fused_storage)) {
+    texture->fused_tracked = true;
+    fused_textures_.push_back(texture.get());
   }
   return texture;
 }
 
-VulkanTextureCache::ShadowWrite VulkanTextureCache::BeginShadowWrite(u32 base, u32 endian) {
+VulkanTextureCache::FusedWrite VulkanTextureCache::BeginFusedWrite(u32 base, u32 endian,
+                                                                 bool depth) {
   VulkanTexture* target = nullptr;
-  for (auto* tex : shadow_overlaps_) {
+  const u32 bytes = depth ? shadow::kBytes : scene_color::kBytes;
+  const u32 pitch = (depth ? shadow::kSize : scene_color::kWidth) * 4;
+  for (auto* tex : fused_textures_) {
     const auto& key = tex->GetKey();
-    const u32 end = base + shadow::kBytes;
-    if (shadow::Overlaps(static_cast<u32>(key.mip_page) << 12, tex->GetGuestMipsSize(),
-                         base, end)) {
-      return {};
-    }
-    if (!shadow::Overlaps(static_cast<u32>(key.base_page) << 12, tex->GetGuestBaseSize(),
-                          base, end)) {
+    const u32 tex_base = static_cast<u32>(key.base_page) << 12;
+    if (depth) {
+      if (shadow::Overlaps(static_cast<u32>(key.mip_page) << 12, tex->GetGuestMipsSize(),
+                           base, base + bytes)) {
+        return {};
+      }
+      if (!shadow::Overlaps(tex_base, tex->GetGuestBaseSize(), base, base + bytes)) continue;
+    } else if (tex_base != base) {
+      // The former 720p menu allocation overlaps the presentation buffer.
+      // MarkRangeAsResolved will invalidate it via the ordinary guest memory watch.
       continue;
     }
-    if (target || !tex->shadow_storage || (static_cast<u32>(key.base_page) << 12) != base ||
-        static_cast<u32>(key.endianness) != endian || tex->GetGuestBaseSize() != shadow::kBytes ||
-        tex->GetGuestLayout().base.row_pitch_bytes != shadow::kSize * 4 ||
+    if (target || !tex->fused_storage || tex_base != base ||
+        static_cast<u32>(key.endianness) != endian || tex->GetGuestBaseSize() != bytes ||
+        tex->GetGuestLayout().base.row_pitch_bytes != pitch ||
         tex->IsUnused() || tex->GetOutdatedMask()) {
       return {};
     }
@@ -1824,7 +1840,7 @@ VulkanTextureCache::VulkanTexture::VulkanTexture(VulkanTextureCache& texture_cac
 
 VulkanTextureCache::VulkanTexture::~VulkanTexture() {
   auto& vulkan_texture_cache = static_cast<VulkanTextureCache&>(GetTextureCache());
-  if (shadow_overlap) std::erase(vulkan_texture_cache.shadow_overlaps_, this);
+  if (fused_tracked) std::erase(vulkan_texture_cache.fused_textures_, this);
   const gpu::vulkan::VulkanDevice* const vulkan_device =
       vulkan_texture_cache.command_processor_.GetVulkanDevice();
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
@@ -2314,6 +2330,14 @@ bool VulkanTextureCache::Initialize() {
 
   constexpr VkFormatFeatureFlags kLinearFilterFeatures =
       VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+  if (scene_color::Enabled() && !IsDrawResolutionScaled()) {
+    // The same mutable image may also be sampled through its signed view.
+    VkFormatProperties unorm{}, snorm{};
+    ifn.vkGetPhysicalDeviceFormatProperties(physical_device, VK_FORMAT_R8G8B8A8_UNORM, &unorm);
+    ifn.vkGetPhysicalDeviceFormatProperties(physical_device, VK_FORMAT_R8G8B8A8_SNORM, &snorm);
+    color_storage_supported_ = (unorm.optimalTilingFeatures & snorm.optimalTilingFeatures &
+                                VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0;
+  }
   if (shadow::Enabled() && !IsDrawResolutionScaled()) {
     VkFormatProperties props{};
     ifn.vkGetPhysicalDeviceFormatProperties(physical_device, VK_FORMAT_R32_SFLOAT, &props);

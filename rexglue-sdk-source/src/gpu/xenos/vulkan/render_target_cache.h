@@ -797,9 +797,9 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
    */
   VkPipeline GetDumpPipeline(DumpPipelineKey key);
   VkPipeline GetDirectResolvePipeline(DirectResolvePipelineKey key);
-  void InitializeShadowResolve();
-  bool TryShadowResolve(const draw_state::ResolveRequest& resolve_info,
-                        VulkanSharedMemory& shared_memory, VulkanTextureCache& texture_cache);
+  void InitializeFusedResolve(bool depth);
+  bool TryFusedResolve(const draw_state::ResolveRequest& resolve_info,
+                       VulkanSharedMemory& shared_memory, VulkanTextureCache& texture_cache);
   bool TryDirectResolve(const draw_state::ResolveRequest& resolve_info,
                         draw_state::ResolveCopyShaderIndex copy_shader,
                         bool draw_resolution_scaled);
@@ -859,8 +859,11 @@ class VulkanRenderTargetCache final : public RenderTargetCache {
   std::unordered_map<DumpPipelineKey, VkPipeline, DumpPipelineKey::Hasher> dump_pipelines_;
   VkPipelineLayout direct_resolve_pipeline_layout_color_ = VK_NULL_HANDLE;
   VkPipelineLayout direct_resolve_pipeline_layout_depth_ = VK_NULL_HANDLE;
-  VkPipelineLayout fused_shadow_pipeline_layout_ = VK_NULL_HANDLE;
-  VkPipeline fused_shadow_pipeline_ = VK_NULL_HANDLE;
+  struct FusedResolve {
+    VkPipelineLayout layout = VK_NULL_HANDLE;
+    VkPipeline pipeline = VK_NULL_HANDLE;
+  };
+  FusedResolve fused_shadow_, fused_color_;
   std::unordered_map<DirectResolvePipelineKey, VkPipeline, DirectResolvePipelineKey::Hasher>
       direct_resolve_pipelines_;
 
