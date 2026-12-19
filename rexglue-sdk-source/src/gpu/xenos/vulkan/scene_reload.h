@@ -37,10 +37,29 @@ constexpr bool MatchesFixed(std::uint32_t base, std::uint32_t endian,
          width == 512 && height == 280;
 }
 
+inline bool PairedDepthEnabled() {
+#if defined(__ANDROID__)
+  const char* mode = std::getenv("NFS_PAIRED_DEPTH");
+  return mode && mode[0] == '1' && !mode[1] && Enabled();
+#else
+  return false;
+#endif
+}
+
+constexpr std::uint32_t kDepthBase = 0x0FEC0000;
+constexpr bool IsDepthHalf(std::uint32_t base, std::uint32_t start, std::uint32_t length,
+                           std::uint32_t width, std::uint32_t height, std::uint32_t pitch_tiles,
+                           std::uint32_t x, std::uint32_t y, std::uint32_t endian) {
+  // The right half starts 16 tiled columns (64 KiB) into the same allocation.
+  return (base == kDepthBase || base == kDepthBase + 0x10000) && start == base &&
+         length == 0x230000 && width == 512 && height == 560 && pitch_tiles == 32 &&
+         !x && !y && endian == 2;
+}
+
 // Only the scene's D24FS8 texture. The shadow cascades use D24S8 UNORM.
 constexpr bool MatchesDepth(std::uint32_t base, std::uint32_t endian,
                             std::uint32_t width, std::uint32_t height) {
-  return base == 0x0FEC0000 && endian == 2 && width == 1024 && height == 560;
+  return base == kDepthBase && endian == 2 && width == 1024 && height == 560;
 }
 
 constexpr bool HasTiledLayout(bool rgba16, std::uint32_t width, std::uint32_t height,

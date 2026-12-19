@@ -32,6 +32,18 @@ int main() {
   static_assert(!HasTiledLayout(true, 512, 280, 4096, 4096 * 280));
   static_assert(!HasTiledLayout(true, 512, 280, 2048, 2048 * 288));
   constexpr unsigned depth = 0x0FEC0000;
+  constexpr auto right = depth + 0x10000;
+  static_assert(IsDepthHalf(depth, depth, 0x230000, 512, 560, 32, 0, 0, 2));
+  static_assert(IsDepthHalf(right, right, 0x230000, 512, 560, 32, 0, 0, 2));
+  static_assert(!IsDepthHalf(depth, right, 0x230000, 512, 560, 32, 0, 0, 2));
+  static_assert(!IsDepthHalf(depth, depth, 0x240000, 512, 560, 32, 0, 0, 2));
+  static_assert(!IsDepthHalf(depth, depth, 0x230000, 512, 560, 16, 0, 0, 2));
+  static_assert(!IsDepthHalf(depth, depth, 0x230000, 512, 560, 32, 1, 0, 2));
+  static_assert(!IsDepthHalf(depth, depth, 0x230000, 512, 560, 32, 0, 1, 2));
+  static_assert(!IsDepthHalf(depth, depth, 0x230000, 512, 560, 32, 0, 0, 1));
+  static_assert(!IsDepthHalf(depth, depth, 0x230000, 1024, 560, 32, 0, 0, 2));
+  static_assert(!IsDepthHalf(depth, depth, 0x230000, 512, 576, 32, 0, 0, 2));
+  static_assert(!IsDepthHalf(right + 4096, right + 4096, 0x230000, 512, 560, 32, 0, 0, 2));
   static_assert(MatchesDepth(depth, 2, 1024, 560));
   static_assert(!MatchesDepth(scene, 2, 1024, 560));
   static_assert(!MatchesDepth(depth + 0x10000, 2, 1024, 560));

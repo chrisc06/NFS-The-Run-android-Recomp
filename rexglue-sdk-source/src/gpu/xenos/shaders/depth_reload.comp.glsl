@@ -1,10 +1,21 @@
 #version 450
 
-// Reload the 1024x560 D24FS8 surface directly from guest memory. A draw
+#ifdef PAIRED_DEPTH
+#extension GL_EXT_samplerless_texture_functions : require
+#endif
+
+// The 1024x560 D24FS8 sampling image and tiled guest memory. A draw
 // may sample the full image between resolves of its left and right halves.
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 0, r32f) uniform writeonly image2D target;
+#ifdef PAIRED_DEPTH
+layout(set = 1, binding = 0) uniform texture2D source_depth;
+layout(set = 1, binding = 1) uniform utexture2D source_stencil;
+layout(push_constant) uniform SourceOrigin { uvec2 origin; uint round_even; uint dst_x; };
+layout(set = 2, binding = 0, std430) writeonly buffer GuestMemory {
+#else
 layout(set = 1, binding = 0, std430) readonly buffer GuestMemory {
+#endif
   uint depth_stencil[];
 };
 
@@ -32,8 +43,31 @@ float decode_depth(uint word) {
   return uintBitsToFloat(((exponent + 112u) << 23) | (mantissa << 3));
 }
 
+#ifdef PAIRED_DEPTH
+// Encode like PreClampedDepthTo20e4 with the Vulkan depth remap enabled.
+// The normal EDRAM dump also retains the low 24 bits after rounding.
+uint encode_depth(float z, uint stencil) {
+  uint bits = floatBitsToUint(z);
+  uint adjusted = bits < 0x38000000u
+      ? ((bits & 0x7FFFFFu) | 0x800000u) >> min(112u - (bits >> 23), 24u)
+      : bits - (111u << 23);
+  if (round_even != 0u) adjusted += 3u + ((adjusted >> 3) & 1u);
+  uint depth = (adjusted >> 3) & 0xFFFFFFu;
+  return (stencil << 24) | ((depth & 255u) << 16) | (depth & 0xFF00u) | (depth >> 16);
+}
+#endif
+
 void main() {
   uvec2 xy = gl_GlobalInvocationID.xy;
+#ifdef PAIRED_DEPTH
+  ivec2 src = ivec2(origin + xy);
+  uint word = encode_depth(texelFetch(source_depth, src, 0).r,
+                           texelFetch(source_stencil, src, 0).r);
+  xy.x += dst_x;
+  depth_stencil[guest_word(xy.x, xy.y)] = word;
+  float depth = decode_depth(word);
+#else
   float depth = decode_depth(depth_stencil[guest_word(xy.x, xy.y)]);
+#endif
   imageStore(target, ivec2(xy), vec4(depth));
 }

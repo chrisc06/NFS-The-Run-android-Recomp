@@ -1217,8 +1217,9 @@ std::unique_ptr<TextureCache::Texture> VulkanTextureCache::CreateTexture(Texture
       shadow_storage_supported_ &&
       (shadow::Overlaps(base, texture->GetGuestBaseSize()) ||
        shadow::Overlaps(static_cast<u32>(key.mip_page) << 12, texture->GetGuestMipsSize()));
-  const bool paired = reload_rgba && texture->reload_view && scene_color::PairedBase(base) &&
-                      scene_color::PairedEnabled();
+  const bool paired = texture->reload_view &&
+      ((reload_rgba && scene_color::PairedBase(base) && scene_color::PairedEnabled()) ||
+       (reload_depth && scene_reload::PairedDepthEnabled()));
   if (shadow_overlap || (color && fused_storage) || paired) {
     texture->fused_tracked = true;
     fused_textures_.push_back(texture.get());
@@ -1229,12 +1230,13 @@ std::unique_ptr<TextureCache::Texture> VulkanTextureCache::CreateTexture(Texture
 VulkanTextureCache::FusedWrite VulkanTextureCache::BeginFusedWrite(u32 base, u32 endian,
                                                                  bool depth, bool paired) {
   VulkanTexture* target = nullptr;
-  const u32 bytes = depth ? shadow::kBytes : scene_color::kBytes;
-  const u32 pitch = (depth ? shadow::kSize : scene_color::kWidth) * 4;
+  const bool cascade = depth && !paired;
+  const u32 bytes = cascade ? shadow::kBytes : scene_color::kBytes;
+  const u32 pitch = (cascade ? shadow::kSize : scene_color::kWidth) * 4;
   for (auto* tex : fused_textures_) {
     const auto& key = tex->GetKey();
     const u32 tex_base = static_cast<u32>(key.base_page) << 12;
-    if (depth) {
+    if (cascade) {
       if (shadow::Overlaps(static_cast<u32>(key.mip_page) << 12, tex->GetGuestMipsSize(),
                            base, base + bytes)) {
         return {};
@@ -2923,7 +2925,8 @@ bool VulkanTextureCache::Initialize() {
   REX_ASSERT(load_descriptor_set_layout_storage_buffer != VK_NULL_HANDLE);
   if (scene_reload::Enabled() && !IsDrawResolutionScaled()) {
     InitializeReload(load_descriptor_set_layout_storage_buffer);
-    if (reload_rgba_ && scene_color::PairedEnabled()) {
+    if ((reload_rgba_ && scene_color::PairedEnabled()) ||
+        (reload_depth_ && scene_reload::PairedDepthEnabled())) {
       paired_watch_ = GetSharedMemory().RegisterGlobalWatch(
           [](void* context, u32 first, u32 last, bool gpu) {
             auto& base = *static_cast<u32*>(context);

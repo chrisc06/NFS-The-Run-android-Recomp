@@ -330,6 +330,8 @@ public final class RunActivity extends SDLActivity {
                     testedDevice && getIntent().getBooleanExtra("fusedHalves", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_PAIRED_HALVES",
                     testedDevice && getIntent().getBooleanExtra("pairedHalves", false) ? "1" : "0", true);
+            android.system.Os.setenv("NFS_PAIRED_DEPTH",
+                    testedDevice && getIntent().getBooleanExtra("pairedDepth", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_FUSED_POST",
                     testedDevice && getIntent().getBooleanExtra("fusedPost", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_FUSED_HDR",

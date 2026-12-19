@@ -34,6 +34,7 @@
 #include "gpu/xenos/vulkan/command_processor.h"
 #include "gpu/xenos/vulkan/post_resolve.h"
 #include "gpu/xenos/vulkan/scene_color_resolve.h"
+#include "gpu/xenos/vulkan/scene_reload.h"
 #include "gpu/xenos/vulkan/shadow_resolve.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
 #include "gpu/xenos/vulkan/render_target_cache.h"
@@ -56,6 +57,7 @@ namespace shaders {
 #include "../shaders/vulkan_spirv/scene_color_resolve_cs.h"
 #include "../shaders/vulkan_spirv/scene_half_resolve_cs.h"
 #include "../shaders/vulkan_spirv/paired_half_resolve_cs.h"
+#include "../shaders/vulkan_spirv/paired_depth_resolve_cs.h"
 #include "../shaders/vulkan_spirv/shadow_resolve_cs.h"
 #include "../shaders/vulkan_spirv/host_depth_store_1xmsaa_cs.h"
 #include "../shaders/vulkan_spirv/host_depth_store_2xmsaa_cs.h"
@@ -577,6 +579,7 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
     if (scene_color::Enabled()) InitializeFusedResolve(FusedPass::kColor);
     if (scene_color::HalvesEnabled()) InitializeFusedResolve(FusedPass::kHalf);
     if (scene_color::PairedEnabled()) InitializeFusedResolve(FusedPass::kPaired);
+    if (scene_reload::PairedDepthEnabled()) InitializeFusedResolve(FusedPass::kPairedDepth);
     if (post_resolve::Enabled()) InitializeFusedResolve(FusedPass::kPost);
     if (post_resolve::HdrEnabled()) InitializeFusedResolve(FusedPass::kHdr);
   }
@@ -954,7 +957,7 @@ void VulkanRenderTargetCache::Shutdown(bool from_destructor) {
   }
   direct_resolve_pipelines_.clear();
   for (auto* fused : {&fused_shadow_, &fused_color_, &fused_half_, &fused_post_,
-                      &fused_hdr_, &fused_paired_}) {
+                      &fused_hdr_, &fused_paired_, &fused_paired_depth_}) {
     gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyPipeline, device, fused->pipeline);
     gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyPipelineLayout, device, fused->layout);
   }
@@ -1104,7 +1107,8 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
     REX_ASSERT(copy_group_count_x && copy_group_count_y);
     using CopyShader = draw_state::ResolveCopyShaderIndex;
     const bool fuse_32 = copy_shader == CopyShader::kFast32bpp1x2xMSAA &&
-                         (fused_shadow_.pipeline || fused_color_.pipeline || fused_half_.pipeline);
+                         (fused_shadow_.pipeline || fused_color_.pipeline ||
+                          fused_half_.pipeline || fused_paired_depth_.pipeline);
     const bool fuse_64 =
         (fused_post_.pipeline && copy_shader == CopyShader::kFast64bpp1x2xMSAA) ||
         ((fused_post_.pipeline || fused_hdr_.pipeline) && copy_shader == CopyShader::kFull64bpp);
@@ -5753,8 +5757,8 @@ VkPipeline VulkanRenderTargetCache::GetDirectResolvePipeline(DirectResolvePipeli
 }
 
 void VulkanRenderTargetCache::InitializeFusedResolve(FusedPass pass) {
-  const bool depth = pass == FusedPass::kShadow;
-  const bool paired = pass == FusedPass::kPaired;
+  const bool depth = pass == FusedPass::kShadow || pass == FusedPass::kPairedDepth;
+  const bool paired = pass == FusedPass::kPaired || pass == FusedPass::kPairedDepth;
   const bool buffer_only = !depth && pass != FusedPass::kColor && !paired;
   using Layout = VulkanCommandProcessor::SingleTransientDescriptorLayout;
   const auto* device = command_processor_.GetVulkanDevice();
@@ -5787,6 +5791,9 @@ void VulkanRenderTargetCache::InitializeFusedResolve(FusedPass pass) {
     case FusedPass::kColor: create(fused_color_, shaders::kSceneColorResolveCS); break;
     case FusedPass::kHalf: create(fused_half_, shaders::kSceneHalfResolveCS); break;
     case FusedPass::kPaired: create(fused_paired_, shaders::kPairedHalfResolveCS); break;
+    case FusedPass::kPairedDepth:
+      create(fused_paired_depth_, shaders::kPairedDepthResolveCS);
+      break;
     case FusedPass::kPost: create(fused_post_, shaders::kPostResolveCS); break;
     case FusedPass::kHdr: create(fused_hdr_, shaders::kHdrResolveCS); break;
   }
@@ -5808,8 +5815,10 @@ bool VulkanRenderTargetCache::TryFusedResolve(const draw_state::ResolveRequest& 
   const bool hdr = !depth && !post &&
                    color_format == xenos::ColorRenderTargetFormat::k_2_10_10_10_FLOAT;
   const bool half = !depth && !post && !hdr && scene_color::IsHalfBase(info.copy_dest_base);
+  const bool depth_half =
+      depth && edram.format == static_cast<u32>(xenos::DepthRenderTargetFormat::kD24FS8);
   auto& regular = [&]() -> FusedResolve& {
-    if (depth) return fused_shadow_;
+    if (depth) return depth_half ? fused_paired_depth_ : fused_shadow_;
     if (post) return fused_post_;
     if (hdr) return fused_hdr_;
     return half ? fused_half_ : fused_color_;
@@ -5821,7 +5830,15 @@ bool VulkanRenderTargetCache::TryFusedResolve(const draw_state::ResolveRequest& 
   const u32 bytes = info.copy_dest_extent_length;
   const u32 endian = static_cast<u32>(dest.copy_dest_endian);
   const bool fixed = color_format == xenos::ColorRenderTargetFormat::k_16_16_16_16;
-  if (depth) {
+  if (depth_half) {
+    if (static_cast<xenos::TextureFormat>(dest.copy_dest_format) != xenos::TextureFormat::k_24_8_FLOAT ||
+        coords.copy_sample_select != xenos::CopySampleSelect::k0 ||
+        !scene_reload::IsDepthHalf(info.copy_dest_base, info.copy_dest_extent_start, bytes, w, h,
+                                   coords.pitch_aligned_div_32, coords.offset_x_div_8,
+                                   coords.offset_y_div_8, endian)) {
+      return false;
+    }
+  } else if (depth) {
     if (dest.copy_dest_endian != xenos::Endian128::k8in32 ||
         edram.format != static_cast<u32>(xenos::DepthRenderTargetFormat::kD24S8) ||
         static_cast<xenos::TextureFormat>(dest.copy_dest_format) != xenos::TextureFormat::k_24_8 ||
@@ -5887,7 +5904,7 @@ bool VulkanRenderTargetCache::TryFusedResolve(const draw_state::ResolveRequest& 
   auto& src_rt = *static_cast<VulkanRenderTarget*>(rect.render_target);
   const auto& key = src_rt.GetKey();
   if (key.is_depth != depth ||
-      (depth ? key.GetDepthFormat() != xenos::DepthRenderTargetFormat::kD24S8
+      (depth ? u32(key.GetDepthFormat()) != edram.format
              : key.GetColorFormat() != color_format) ||
       key.msaa_samples != xenos::MSAASamples::k1X || key.GetPitchTiles() != pitch ||
       base < key.base_tiles || !src_rt.GetDescriptorSetTransferSource()) {
@@ -5912,18 +5929,22 @@ bool VulkanRenderTargetCache::TryFusedResolve(const draw_state::ResolveRequest& 
   }
   VkDescriptorSet dst_set = memory_set;
   VulkanTextureCache::FusedWrite dst{};
-  const u32 surface = half && fused_paired_.pipeline
-                          ? scene_color::PairedBase(info.copy_dest_base) : 0;
+  const u32 surface = depth_half ? scene_reload::kDepthBase
+                      : half && fused_paired_.pipeline ? scene_color::PairedBase(info.copy_dest_base)
+                                                       : 0;
   if (surface) {
     auto image_set = command_processor_.AllocateSingleTransientDescriptor(Layout::kStorageImageCompute);
     if (image_set) {
-      dst = texture_cache.BeginFusedWrite(surface, endian, false, true);
+      dst = texture_cache.BeginFusedWrite(surface, endian, depth_half, true);
       if (dst.view) dst_set = image_set;
     }
   }
   const bool paired = dst.view != VK_NULL_HANDLE;
+  // No buffer-only shader for D24FS8. An absent or stale sampling image
+  // needs the normal EDRAM dump, including the first load of each level.
+  if (depth_half && !paired) return false;
   const bool buffer_only = (half && !paired) || post || hdr;
-  auto& fused = paired ? fused_paired_ : regular;
+  auto& fused = paired && half ? fused_paired_ : regular;
   if (!buffer_only && !paired) {
     dst_set = command_processor_.AllocateSingleTransientDescriptor(Layout::kStorageImageCompute);
     if (!dst_set) return false;
@@ -5968,7 +5989,9 @@ bool VulkanRenderTargetCache::TryFusedResolve(const draw_state::ResolveRequest& 
   cmd.CmdVkBindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, fused.layout,
                               0, buffer_only ? 2u : 3u, sets, 0, nullptr);
   const u32 dst_x = paired && info.copy_dest_base != surface ? scene_color::kWidth / 2 : 0;
-  const u32 constants[] = {src_x, src_y, (half || post || hdr) ? u32(dest.copy_dest_swap) : endian,
+  const u32 mode = depth_half ? u32(IsDepthFloat24Rounded())
+                   : (half || post || hdr) ? u32(dest.copy_dest_swap) : endian;
+  const u32 constants[] = {src_x, src_y, mode,
                            paired ? dst_x : coords.pitch_aligned_div_32,
                            u32(dest.copy_dest_exp_bias), u32(fixed)};
   cmd.CmdVkPushConstants(fused.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0,
