@@ -1,7 +1,8 @@
 """Summarize sampled Vulkan batches from trace.txt (--ez profilePasses true).
 
-Pass timestamps cover a whole pass, including any non-stencil work. They
-exclude work outside passes and do not by themselves measure frame time.
+Pass timestamps cover a whole pass, including any non-stencil work. Gap
+counters describe work before each pass, including the first. Neither the
+timings nor the counters measure frame time or isolate the cost of a copy.
 """
 import argparse
 from collections import Counter
@@ -9,11 +10,19 @@ from pathlib import Path
 import re
 from statistics import median
 
-HEADER = re.compile(r"VK PASSES count=(\d+)(?: limit=(\d+))?$")
+HEADER = re.compile(r"VK PASSES count=(\d+)(?: limit=(\d+))?(?: tail_us=(\d+))?$")
 PASS = re.compile(
-    r"VK PASS (\d+) (\d+)x(\d+) c(\d+) d(\d+) draws=(\d+) us=(\d+)"
-    r"(?: stencil_color=(\d+) stencil_depth=(\d+))?$"
+    r"VK PASS (?P<number>\d+) \d+x\d+ c(?P<colors>\d+) d(?P<depth>\d+)"
+    r" draws=(?P<draws>\d+) us=(?P<us>\d+)(?: gap_us=(?P<gap_us>\d+))?"
+    r"(?: stencil_color=(?P<color_bits>\d+) stencil_depth=(?P<depth_bits>\d+))?"
+    r"(?: bar=(?P<barriers>\d+) cb=(?P<buffer_regions>\d+)/(?P<buffer_bytes>\d+)B"
+    r" c2i=(?P<image_regions>\d+)/px(?P<max_image_pixels>\d+)"
+    r" disp=(?P<dispatches>\d+)/g(?P<max_dispatch_groups>\d+)"
+    r" geom=(?P<geometry_regions>\d+)/(?P<geometry_bytes>\d+)B)?$"
 )
+GAP_TOTALS = ("barriers", "buffer_regions", "buffer_bytes", "image_regions",
+              "dispatches", "geometry_regions", "geometry_bytes")
+GAP_PEAKS = ("max_image_pixels", "max_dispatch_groups")
 
 
 def summarize(lines, min_draws=0, legacy_limit=256):
@@ -41,6 +50,8 @@ def summarize(lines, min_draws=0, legacy_limit=256):
             count = int(header[1])
             limit = int(header[2]) if header[2] else legacy_limit
             batch = Counter()
+            if header[3] is not None:
+                batch["tail_us"] = int(header[3])
             index = 0
             invalid = not count
             continue
@@ -51,19 +62,33 @@ def summarize(lines, min_draws=0, legacy_limit=256):
             if "VK PASS " in line:
                 invalid = True
             continue
-        number, _, _, colors, depth, draws, us, color_bits, depth_bits = map(
-            int, row.groups("0")
-        )
-        invalid |= number != index or color_bits + depth_bits > draws
+        fields = {k: int(v) for k, v in row.groupdict().items() if v is not None}
+        draws, us = fields["draws"], fields["us"]
+        color_bits, depth_bits = fields.get("color_bits", 0), fields.get("depth_bits", 0)
+        invalid |= fields["number"] != index or color_bits + depth_bits > draws
+        # A partial extended row must not become a legacy row with zero copies.
+        has_gap = "gap_us" in fields
+        if (has_gap != ("barriers" in fields)
+                or (has_gap and "color_bits" not in fields)
+                or ("tail_us" in batch and not has_gap)
+                or (index and has_gap != ("first_gap_us" in batch))):
+            invalid = True
+            continue
+        if has_gap:
+            batch["inter_pass_us" if index else "first_gap_us"] += fields["gap_us"]
+            for key in GAP_TOTALS:
+                batch[key] += fields[key]
+            for key in GAP_PEAKS:
+                batch[key] = max(batch[key], fields[key])
         index += 1
         batch["passes"] += 1
         batch["draws"] += draws
         batch["pass_us"] += us
-        if not colors and depth:
+        if not fields["colors"] and fields["depth"]:
             batch["depth_only_us"] += us
-        if colors >= 2:
+        if fields["colors"] >= 2:
             batch["multiple_color_us"] += us
-        if row[8] is None:
+        if "color_bits" not in fields:
             batch["untagged"] += 1
         else:
             batch["stencil_from_color"] += color_bits
@@ -72,6 +97,15 @@ def summarize(lines, min_draws=0, legacy_limit=256):
                 batch["with_stencil_us"] += us
     finish()
     return batches, skipped
+
+
+def print_medians(batches, keys):
+    for key in keys:
+        value = median(b[key] for b in batches)
+        if key.endswith("_us"):
+            print(f"  {key[:-3]:24s} {value / 1000:8.2f} ms")
+        else:
+            print(f"  {key:24s} {value:8.1f}")
 
 
 def main():
@@ -95,12 +129,16 @@ def main():
             print("  Legacy data has no stencil tags.")
         else:
             keys += ["stencil_from_color", "stencil_from_depth", "with_stencil_us"]
-        for key in keys:
-            value = median(b[key] for b in batches)
-            if key.endswith("_us"):
-                print(f"  {key[:-3]:24s} {value / 1000:8.2f} ms")
-            else:
-                print(f"  {key:24s} {value:8.1f}")
+        print_medians(batches, keys)
+        measured = [b for b in batches if "first_gap_us" in b]
+        if measured:
+            print(f"  Gap medians for {len(measured)} batches with pre-pass counters")
+            print_medians(measured, ("first_gap_us", "inter_pass_us"))
+            print_medians(measured, GAP_TOTALS + GAP_PEAKS)
+        tails = [b for b in batches if "tail_us" in b]
+        if tails:
+            print(f"  Tail median for {len(tails)} batches with end timestamps")
+            print_medians(tails, ("tail_us",))
 
 
 if __name__ == "__main__":
