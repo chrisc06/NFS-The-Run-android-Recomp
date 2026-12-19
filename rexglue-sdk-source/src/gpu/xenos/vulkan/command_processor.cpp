@@ -4750,9 +4750,20 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   }
 
   if (!memexport_ranges_.empty()) {
-    for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
-      shared_memory_->RangeWrittenByGPU(memexport_range.base_address_dwords << 2,
-                                        memexport_range.size_bytes);
+    // Only the verified compressor rectangle writes these two bands.
+    // Unknown streams retain the full invalidation.
+    const u32 atlas_start = memexport_ranges_.front().base_address_dwords << 2;
+    if (snapshot_recorded && snapshot.compact_atlas && memexport_ranges_.size() == 1 &&
+        atlas_tiles::Contains(atlas_start, TerrainAtlas::kStride + TerrainAtlas::kBand) &&
+        atlas_tiles::Enabled()) {
+      const u32 base = atlas_start;
+      shared_memory_->RangeWrittenByGPU(base, TerrainAtlas::kBand);
+      shared_memory_->RangeWrittenByGPU(base + TerrainAtlas::kStride, TerrainAtlas::kBand);
+    } else {
+      for (const draw_state::MemExportRange& memexport_range : memexport_ranges_) {
+        shared_memory_->RangeWrittenByGPU(memexport_range.base_address_dwords << 2,
+                                          memexport_range.size_bytes);
+      }
     }
   } else if (memexport_writes_possible) {
     // Stream constants may be invalid or dynamic, so invalidation covers unknown destinations.

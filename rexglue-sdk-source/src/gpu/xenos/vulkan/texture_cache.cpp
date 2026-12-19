@@ -390,6 +390,7 @@ const VulkanTextureCache::HostFormatPair VulkanTextureCache::kHostFormatDXT5AUna
     false};
 
 VulkanTextureCache::~VulkanTextureCache() {
+  if (atlas_watch_) GetSharedMemory().UnregisterGlobalWatch(atlas_watch_);
   if (paired_watch_) GetSharedMemory().UnregisterGlobalWatch(paired_watch_);
   const gpu::vulkan::VulkanDevice* const vulkan_device = command_processor_.GetVulkanDevice();
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
@@ -1578,6 +1579,29 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
         level_guest_z_extent_texels;
     host_buffer_size += level_host_layout.layer_size_bytes * array_size;
   }
+
+  // Only these two single-level terrain textures have the observed DXT5
+  // layout. Reuse the normal loader, descriptor bindings and barriers.
+  atlas_tiles::Upload atlas;
+  const u32 atlas_base = u32(texture_key.base_page) << 12;
+  if (atlas_watch_ && load_base && !load_mips && !texture_key.scaled_resolve &&
+      texture_key.tiled && !is_3d_tiling && texture_key.mip_max_level == 0 &&
+      texture_key.dimension == xenos::DataDimension::k2DOrStacked && array_size == 1 &&
+      guest_format == xenos::TextureFormat::k_DXT4_5 &&
+      load_shader == kLoadShaderIndexDXT5ToRGBA8 && !pipeline_float_convert &&
+      host_format.format == VK_FORMAT_R8G8B8A8_UNORM && !host_format.block_compressed &&
+      host_buffer_size == 2048u * 4096 * 4 &&
+      atlas_tiles::Matches(atlas_base, width, height, guest_layout.base.row_pitch_bytes,
+                           vulkan_texture.GetGuestBaseSize())) {
+    auto lock = GetSharedMemory().AcquireLock();
+    // A CPU write since RequestRanges must stay dirty for the next upload.
+    if (GetSharedMemory().IsRangeValid(lock, atlas_base, atlas_tiles::kSize)) {
+      const u64 previous = vulkan_texture.IsUnused() ? 0 : vulkan_texture.atlas_serial_;
+      atlas = atlas_tracker_.Begin(atlas_base, previous);
+      if (!atlas.runs.empty()) host_buffer_size = atlas.bytes;
+    }
+  }
+  vulkan_texture.atlas_serial_ = 0;
   VulkanCommandProcessor::ScratchBufferAcquisition scratch_buffer_acquisition(
       command_processor_.AcquireScratchGPUBuffer(
           host_buffer_size, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT));
@@ -1788,6 +1812,24 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
         kLoadGuestYBlocksPerGroupLog2;
 
     const HostLayout& level_host_layout = is_base ? host_layout_base : host_layout_mips[level];
+    if (!atlas.runs.empty()) {
+      // A 32-block row is one workgroup tall. Horizontal runs are
+      // independent and are packed next to each other in scratch memory.
+      command_processor_.SubmitBarriers(true);
+      load_constants.size_blocks[1] = 32;
+      load_constants.height_texels = 128;
+      for (const auto& run : atlas.runs) {
+        load_constants.guest_offset = run.GuestOffset();
+        load_constants.size_blocks[0] = run.length * 32;
+        load_constants.host_offset = run.offset;
+        load_constants.host_pitch = run.length * 128 * 4;
+        command_buffer.CmdVkPushConstants(load_pipeline_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0,
+                                          sizeof(load_constants), &load_constants);
+        command_buffer.CmdVkDispatch(load_constants.size_blocks[0] >> guest_x_blocks_per_group_log2,
+                                    1, 1);
+      }
+      continue;
+    }
     load_constants.host_offset = static_cast<u32>(level_host_layout.offset_bytes);
     load_constants.host_pitch =
         load_shader_info.bytes_per_host_block * level_host_layout.x_pitch_blocks;
@@ -1940,6 +1982,27 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
         texture_dst_access_mask, texture_old_layout, texture_new_layout);
   }
   command_processor_.SubmitBarriers(true);
+  if (atlas.serial) {
+    vulkan_texture.atlas_serial_ = atlas.serial;
+    if (!atlas.runs.empty()) {
+      auto* regions = command_buffer.CmdVkCopyBufferToImageEmplace(
+          scratch_buffer, vulkan_texture.GetImage(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+          u32(atlas.runs.size()));
+      for (const auto& run : atlas.runs) {
+        VkBufferImageCopy& region = *regions++;
+        region = {};
+        region.bufferOffset = run.offset;
+        region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        region.imageOffset = {i32(run.x * 128), i32(run.y * 128), 0};
+        region.imageExtent = {run.length * 128, 128, 1};
+      }
+      if (++atlas_updates_ <= 4 || !(atlas_updates_ % 256)) {
+        std::fprintf(stderr, "VK ATLAS n=%u base=%08X runs=%zu bytes=%u\n",
+                     atlas_updates_, atlas_base, atlas.runs.size(), atlas.bytes);
+      }
+      return true;
+    }
+  }
   VkBufferImageCopy* copy_regions = command_buffer.CmdVkCopyBufferToImageEmplace(
       scratch_buffer, vulkan_texture.GetImage(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
       level_last - level_first + 1);
@@ -2923,6 +2986,12 @@ bool VulkanTextureCache::Initialize() {
       command_processor_.GetSingleTransientDescriptorLayout(
           VulkanCommandProcessor::SingleTransientDescriptorLayout ::kStorageBufferCompute);
   REX_ASSERT(load_descriptor_set_layout_storage_buffer != VK_NULL_HANDLE);
+  if (atlas_tiles::Enabled() && !IsDrawResolutionScaled()) {
+    atlas_watch_ = GetSharedMemory().RegisterGlobalWatch(
+        [](void* context, u32 first, u32 last, bool) {
+          static_cast<atlas_tiles::Tracker*>(context)->Invalidate(first, last);
+        }, &atlas_tracker_);
+  }
   if (scene_reload::Enabled() && !IsDrawResolutionScaled()) {
     InitializeReload(load_descriptor_set_layout_storage_buffer);
     if ((reload_rgba_ && scene_color::PairedEnabled()) ||

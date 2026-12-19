@@ -283,11 +283,27 @@ public final class RunActivity extends SDLActivity {
         if(pad!=null) pad.reset();
         super.onPause();
     }
+    // A saved test profile also works when launching from the Android icon.
+    // Individual extras still win. Saving false restores the stock defaults.
+    private boolean roadPreset(boolean testedDevice) {
+        if (!testedDevice) return false;
+        android.content.SharedPreferences prefs = getPreferences(MODE_PRIVATE);
+        if (getIntent().hasExtra("saveRoadPreset")) {
+            boolean enabled = getIntent().getBooleanExtra("saveRoadPreset", false);
+            prefs.edit().putBoolean("roadPreset", enabled).apply();
+        }
+        return getIntent().getBooleanExtra("roadPreset", prefs.getBoolean("roadPreset", false));
+    }
+
     @Override protected String[] getArguments() {
         // Only the Find X10 has been measured with this combination.
         // Each option can still be overridden independently at cold start.
         boolean testedDevice="CPH2911".equals(android.os.Build.MODEL)
                 && "OP6659L1".equals(android.os.Build.DEVICE);
+        boolean road = roadPreset(testedDevice);
+        boolean road60 = road && getIntent().getIntExtra("frameLimit", 60) == 60 &&
+                getIntent().getIntExtra("vblankRate", 120) == 120 &&
+                getIntent().getBooleanExtra("pacing60", true);
         try {
             String home=getFilesDir().getAbsolutePath();
             for(String key:new String[]{"HOME","XDG_DATA_HOME","XDG_CONFIG_HOME"})
@@ -298,46 +314,46 @@ public final class RunActivity extends SDLActivity {
             android.system.Os.setenv("NFS_LEVEL_PRELOAD",
                     getIntent().getBooleanExtra("levelPreload", true) ? "1" : "0", true);
             android.system.Os.setenv("NFS_LEVEL_DRIVER_CACHE",
-                    testedDevice && getIntent().getBooleanExtra("levelDriverCache", false) ? "1" : "0", true);
+                    testedDevice && getIntent().getBooleanExtra("levelDriverCache", road) ? "1" : "0", true);
             android.system.Os.setenv("NFS_VECTOR_COMPARE",
                     testedDevice && getIntent().getBooleanExtra("vectorCompare", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_COPY_BLOCKS",
                     testedDevice && getIntent().getBooleanExtra("copyBlocks", true) ? "1" : "0", true);
             android.system.Os.setenv("NFS_SCALAR_COPY",
-                    testedDevice && getIntent().getBooleanExtra("scalarCopy", false) ? "1" : "0", true);
+                    testedDevice && getIntent().getBooleanExtra("scalarCopy", road) ? "1" : "0", true);
             android.system.Os.setenv("NFS_FRAME_PACING_60",
                     testedDevice && getIntent().getIntExtra("frameLimit", 60) == 60
                     && getIntent().getBooleanExtra("pacing60", true) ? "1" : "0", true);
             android.system.Os.setenv("NFS_FRAME_DT",
-                    testedDevice && getIntent().getBooleanExtra("variableDt", false) ? "1" : "0", true);
+                    testedDevice && getIntent().getBooleanExtra("variableDt", road60) ? "1" : "0", true);
             android.system.Os.setenv("NFS_FRAME_IDLE",
-                    testedDevice && getIntent().getBooleanExtra("frameIdle", false) ? "1" : "0", true);
+                    testedDevice && getIntent().getBooleanExtra("frameIdle", road) ? "1" : "0", true);
             android.system.Os.setenv("NFS_DEFER_REFRESH_FENCE",
-                    testedDevice && getIntent().getBooleanExtra("deferRefreshFence", false) ? "1" : "0", true);
+                    testedDevice && getIntent().getBooleanExtra("deferRefreshFence", road) ? "1" : "0", true);
             android.system.Os.setenv("NFS_SKIP_IDLE_OVERLAY",
-                    testedDevice && getIntent().getBooleanExtra("skipIdleOverlay", false) ? "1" : "0", true);
+                    testedDevice && getIntent().getBooleanExtra("skipIdleOverlay", road) ? "1" : "0", true);
             android.system.Os.setenv("NFS_BATCH_EXPORTS",
-                    testedDevice && getIntent().getBooleanExtra("batchExports", false) ? "1" : "0", true);
+                    testedDevice && getIntent().getBooleanExtra("batchExports", road) ? "1" : "0", true);
             android.system.Os.setenv("NFS_BATCH_TERRAIN",
-                    testedDevice && getIntent().getBooleanExtra("batchTerrain", false) ? "1" : "0", true);
+                    testedDevice && getIntent().getBooleanExtra("batchTerrain", road) ? "1" : "0", true);
             android.system.Os.setenv("NFS_PROBE_HALF_RES_PASS",
                     testedDevice && getIntent().getBooleanExtra("probeHalfRes", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_FUSED_SHADOWS",
-                    testedDevice && getIntent().getBooleanExtra("fusedShadows", false) ? "1" : "0", true);
+                    testedDevice && getIntent().getBooleanExtra("fusedShadows", road) ? "1" : "0", true);
             android.system.Os.setenv("NFS_FUSED_COLOR",
-                    testedDevice && getIntent().getBooleanExtra("fusedColor", false) ? "1" : "0", true);
+                    testedDevice && getIntent().getBooleanExtra("fusedColor", road) ? "1" : "0", true);
             android.system.Os.setenv("NFS_FUSED_HALVES",
-                    testedDevice && getIntent().getBooleanExtra("fusedHalves", false) ? "1" : "0", true);
+                    testedDevice && getIntent().getBooleanExtra("fusedHalves", road) ? "1" : "0", true);
             android.system.Os.setenv("NFS_PAIRED_HALVES",
-                    testedDevice && getIntent().getBooleanExtra("pairedHalves", false) ? "1" : "0", true);
+                    testedDevice && getIntent().getBooleanExtra("pairedHalves", road) ? "1" : "0", true);
             android.system.Os.setenv("NFS_PAIRED_DEPTH",
                     testedDevice && getIntent().getBooleanExtra("pairedDepth", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_FUSED_POST",
-                    testedDevice && getIntent().getBooleanExtra("fusedPost", false) ? "1" : "0", true);
+                    testedDevice && getIntent().getBooleanExtra("fusedPost", road) ? "1" : "0", true);
             android.system.Os.setenv("NFS_FUSED_HDR",
-                    testedDevice && getIntent().getBooleanExtra("fusedHdr", false) ? "1" : "0", true);
+                    testedDevice && getIntent().getBooleanExtra("fusedHdr", road) ? "1" : "0", true);
             android.system.Os.setenv("NFS_DIRECT_RELOAD",
-                    testedDevice && getIntent().getBooleanExtra("directReload", false) ? "1" : "0", true);
+                    testedDevice && getIntent().getBooleanExtra("directReload", road) ? "1" : "0", true);
             android.system.Os.setenv("NFS_MIX_BLOCKS",
                     testedDevice && getIntent().getBooleanExtra("mixBlocks", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_STEREO_RAMP",
@@ -350,12 +366,14 @@ public final class RunActivity extends SDLActivity {
                     testedDevice && getIntent().getBooleanExtra("paceCounterWait", true) ? "1" : "0", true);
             android.system.Os.setenv("NFS_PACE_WORKER_BARRIER",
                     testedDevice && getIntent().getBooleanExtra("paceWorkerBarrier", true) ? "1" : "0", true);
+            android.system.Os.setenv("NFS_ATLAS_TILES",
+                    testedDevice && getIntent().getBooleanExtra("atlasTiles", road) ? "1" : "0", true);
             android.system.Os.setenv("NFS_TERRAIN_TEXTURES",
                     testedDevice && getIntent().getBooleanExtra("terrainTextures", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_SKIP_GPU_TIMERS",
                     testedDevice && getIntent().getBooleanExtra("skipGpuTimers", true) ? "1" : "0", true);
             android.system.Os.setenv("NFS_REUSE_INDEX_BINDINGS",
-                    getIntent().getBooleanExtra("reuseIndexBindings", false) ? "1" : "0", true);
+                    getIntent().getBooleanExtra("reuseIndexBindings", road) ? "1" : "0", true);
             android.system.Os.setenv("NFS_ENGINE_DIRECT_MOVES",
                     testedDevice && getIntent().getBooleanExtra("directMoves", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_HIDE_SCATTERED_MESHES",
@@ -406,12 +424,12 @@ public final class RunActivity extends SDLActivity {
             "--gpu.vulkan.direct_depth_clears="+getIntent().getBooleanExtra("directClears",testedDevice),
             "--gpu.vulkan.queue_delta_exports="+getIntent().getBooleanExtra("queueDeltas",testedDevice),
             "--gpu.vulkan.tile_load_clears="+getIntent().getBooleanExtra("tileClears",false),
-            "--gpu.vulkan.specialize_plain_samples="+(testedDevice && getIntent().getBooleanExtra("plainSamples",false)),
-            "--gpu.vulkan.specialize_linear_outputs="+(testedDevice && getIntent().getBooleanExtra("linearOutputs",false)),
-            "--gpu.vulkan.specialize_alpha_to_mask="+getIntent().getBooleanExtra("specializeAlpha",false),
+            "--gpu.vulkan.specialize_plain_samples="+(testedDevice && getIntent().getBooleanExtra("plainSamples",road)),
+            "--gpu.vulkan.specialize_linear_outputs="+(testedDevice && getIntent().getBooleanExtra("linearOutputs",road)),
+            "--gpu.vulkan.specialize_alpha_to_mask="+getIntent().getBooleanExtra("specializeAlpha",road),
             "--gpu.vulkan.queue_transfer_exports="+getIntent().getBooleanExtra("queueTransfers",testedDevice),
-            "--gpu.vulkan.reuse_texture_sets="+getIntent().getBooleanExtra("reuseTextureSets",false),
-            "--gpu.vulkan.dynamic_constants="+getIntent().getBooleanExtra("dynamicConstants",false),
+            "--gpu.vulkan.reuse_texture_sets="+getIntent().getBooleanExtra("reuseTextureSets",road),
+            "--gpu.vulkan.dynamic_constants="+getIntent().getBooleanExtra("dynamicConstants",road),
             "--gpu.frame_limit="+getIntent().getIntExtra("frameLimit",testedDevice?60:0),
             "--gpu.vblank_rate="+getIntent().getIntExtra("vblankRate",testedDevice?120:0),
             "--gpu.vulkan.profile_exports="+getIntent().getBooleanExtra("profileExports",false),

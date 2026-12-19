@@ -20,6 +20,7 @@
 #include "gpu/xenos/pipeline/texture/cache.h"
 #include "gpu/xenos/vulkan/shader.h"
 #include "gpu/xenos/vulkan/shared_memory.h"
+#include "gpu/xenos/vulkan/atlas_tiles.h"
 #include <rex/hash.h>
 #include "gpu/xenos/host/vulkan/vulkan_mem_alloc.h"
 
@@ -217,6 +218,7 @@ class VulkanTextureCache final : public TextureCache {
     bool fused_storage = false;
     bool fused_tracked = false;
     VkImageView reload_view = VK_NULL_HANDLE;
+    u64 atlas_serial_ = 0;
     bool IsUnused() const { return usage_ == Usage::kUndefined; }
 
     /**
@@ -355,6 +357,9 @@ class VulkanTextureCache final : public TextureCache {
   bool color_storage_supported_ = false;
   // Include overlapping shadow mip tails and eligible full-size color images.
   std::vector<VulkanTexture*> fused_textures_;
+  SharedMemory::GlobalWatchHandle atlas_watch_ = nullptr;
+  atlas_tiles::Tracker atlas_tracker_;
+  u32 atlas_updates_ = 0;
   SharedMemory::GlobalWatchHandle paired_watch_ = nullptr;
   // Protected by the shared-memory watch lock.
   u32 paired_update_ = 0;
