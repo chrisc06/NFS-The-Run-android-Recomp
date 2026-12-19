@@ -586,7 +586,7 @@ diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.36.cpp b/pc/generated/nfs_
  
 +#if defined(__ANDROID__) && defined(__aarch64__)
 +// Keep the original loop body free of prefix checks for small transfers,
-+// overlapping ranges and exact one- or two-block copies.
++// overlapping ranges and short copies with matching alignment.
 +template <bool use_native>
 +REX_RECOMPILED_CODE_SECTION __attribute__((noinline)) static REX_FUNC(NfsScalarCopyBody) {
 +  const auto copy_prefix = [&](u32 width, u32 group) __attribute__((always_inline)) {
@@ -641,15 +641,19 @@ diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.36.cpp b/pc/generated/nfs_
  loc_836071C0:
  	// lwzu r7,4(r4)
  	ea = 4 + ctx.r4.u32;
-@@ -22990,6 +23011,7 @@
- 	ctx.r12.u64 = ctx.r3.u64 + ctx.r5.u64;
- 	// mtctr r6
- 	ctx.ctr.u64 = ctx.r6.u64;
-+  copy_prefix(4, 128);
+@@ -22993,6 +23014,11 @@
  loc_8360721C:
  	// li r6,8
  	ctx.r6.s64 = 8;
-@@ -23061,6 +23083,7 @@
++#if defined(__ANDROID__) && defined(__aarch64__)
++  if constexpr (use_native) {
++    nfs::copy::ScalarBlockPrefix<4>(ctx, [&](u32 addr) { return REX_RAW_ADDR(addr); });
++  }
++#endif
+ loc_83607220:
+ 	// addi r6,r6,-1
+ 	ctx.r6.s64 = ctx.r6.s64 + -1;
+@@ -23061,6 +23087,7 @@
  	ctx.ctr.u64 = ctx.r6.u64;
  	// beq 0x836072a4
  	if (ctx.cr0.eq) goto loc_836072A4;
@@ -657,7 +661,7 @@ diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.36.cpp b/pc/generated/nfs_
  loc_83607298:
  	// lbzu r6,1(r4)
  	ea = 1 + ctx.r4.u32;
-@@ -23094,6 +23117,7 @@
+@@ -23094,6 +23121,7 @@
  	ctx.r5.u64 = ctx.r5.u64 - ctx.r6.u64;
  	// mtctr r6
  	ctx.ctr.u64 = ctx.r6.u64;
@@ -665,15 +669,19 @@ diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.36.cpp b/pc/generated/nfs_
  loc_836072C8:
  	// lbzu r6,1(r4)
  	ea = 1 + ctx.r4.u32;
-@@ -23148,6 +23172,7 @@
- 	ctx.r12.u64 = ctx.r3.u64 + ctx.r5.u64;
- 	// mtctr r6
- 	ctx.ctr.u64 = ctx.r6.u64;
-+  copy_prefix(1, 128);
+@@ -23151,6 +23179,11 @@
  loc_83607324:
  	// li r6,32
  	ctx.r6.s64 = 32;
-@@ -23203,6 +23228,17 @@
++#if defined(__ANDROID__) && defined(__aarch64__)
++  if constexpr (use_native) {
++    nfs::copy::ScalarBlockPrefix<1>(ctx, [&](u32 addr) { return REX_RAW_ADDR(addr); });
++  }
++#endif
+ loc_83607328:
+ 	// lbz r7,4(r4)
+ 	ctx.r7.u64 = REX_LOAD_U8(ctx.r4.u32 + 4);
+@@ -23203,6 +23236,17 @@
  	// b 0x83607288
  	goto loc_83607288;
  }
@@ -681,8 +689,8 @@ diff --git a/pc/generated/nfs_main/nfs_the_run_recomp.36.cpp b/pc/generated/nfs_
 +#if defined(__ANDROID__) && defined(__aarch64__)
 +DEFINE_REX_FUNC(sub_83606F00) {
 +  const u32 size = ctx.r5.u32;
-+  if (nfs::copy::ScalarSizeCandidate(size) && nfs::copy::ScalarCopyEnabled() &&
-+      nfs::copy::CanCopyScalar(ctx.r3.u32, ctx.r4.u32, size)) {
++  if (nfs::copy::ScalarSizeCandidate(ctx.r3.u32, ctx.r4.u32, size) &&
++      nfs::copy::ScalarCopyEnabled() && nfs::copy::CanCopyScalar(ctx.r3.u32, ctx.r4.u32, size)) {
 +    return NfsScalarCopyBody<true>(ctx, base);
 +  }
 +  return NfsScalarCopyBody<false>(ctx, base);

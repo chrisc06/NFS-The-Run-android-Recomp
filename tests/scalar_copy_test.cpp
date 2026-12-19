@@ -7,6 +7,7 @@
 #include <random>
 
 using nfs::copy::CanCopyScalar;
+using nfs::copy::ScalarBlockPrefix;
 using nfs::copy::ScalarPrefix;
 using nfs::copy::ScalarSizeCandidate;
 
@@ -16,18 +17,25 @@ union Register {
 };
 
 struct Context {
-  Register r3, r4, ctr;
+  Register r3, r4, ctr, r6{};
 };
 
 int main() {
-  static_assert(!ScalarSizeCandidate(0));
-  static_assert(!ScalarSizeCandidate(31));
-  static_assert(ScalarSizeCandidate(32));
-  static_assert(ScalarSizeCandidate(127));
-  static_assert(!ScalarSizeCandidate(128));
-  static_assert(!ScalarSizeCandidate(256));
-  static_assert(!ScalarSizeCandidate(511));
-  static_assert(ScalarSizeCandidate(512));
+  constexpr unsigned a = 0x10000, b = 0x20000;
+  static_assert(!ScalarSizeCandidate(a, b, 0));
+  static_assert(!ScalarSizeCandidate(a, b, 32));
+  static_assert(!ScalarSizeCandidate(a, b, 95));
+  static_assert(ScalarSizeCandidate(a, b, 96));
+  static_assert(ScalarSizeCandidate(a, b, 127));
+  static_assert(!ScalarSizeCandidate(a, b, 128));
+  static_assert(!ScalarSizeCandidate(a + 1, b + 1, 256));
+  static_assert(!ScalarSizeCandidate(a + 4, b + 4, 511));
+  static_assert(ScalarSizeCandidate(a, b, 512));
+  static_assert(!ScalarSizeCandidate(a, b + 1, 31));
+  static_assert(ScalarSizeCandidate(a, b + 1, 32));
+  static_assert(ScalarSizeCandidate(a + 4, b, 128));
+  static_assert(ScalarSizeCandidate(a, b + 1, 256));
+  static_assert(ScalarSizeCandidate(a + 1, b + 5, 511));
   static_assert(!CanCopyScalar(0x10000, 0x30000, 15));
   static_assert(CanCopyScalar(0x10000, 0x10010, 16));
   static_assert(CanCopyScalar(0x10010, 0x10000, 16));
@@ -66,6 +74,29 @@ int main() {
         assert(ctx.r4.u64 == 0xABCD000000000000ull + src - width + bytes);
         assert(ctx.ctr.u64 == (bytes ? 1 : n));
       }
+    }
+  }
+
+  for (unsigned width : {1u, 4u}) {
+    for (unsigned blocks = 1; blocks <= 32; ++blocks) {
+      constexpr unsigned dst = 128;
+      const unsigned src = 4608 + width;
+      auto actual = input;
+      auto expected = input;
+      Context ctx{{0x1234000000000000ull + dst - width},
+                  {0xABCD000000000000ull + src - width}, {blocks}, {32 / width}};
+      auto address = [&](unsigned addr) { return actual.data() + addr; };
+      if (width == 1) {
+        ScalarBlockPrefix<1>(ctx, address);
+      } else {
+        ScalarBlockPrefix<4>(ctx, address);
+      }
+      const unsigned bytes = blocks * 128 - (width == 1 ? 4 : 16);
+      std::copy_n(input.begin() + src, bytes, expected.begin() + dst);
+      assert(actual == expected);
+      assert(ctx.r3.u64 == 0x1234000000000000ull + dst - width + bytes);
+      assert(ctx.r4.u64 == 0xABCD000000000000ull + src - width + bytes);
+      assert(ctx.ctr.u64 == 1 && ctx.r6.u64 == 1);
     }
   }
   std::puts("Scalar copy guards, prefix bytes, final iteration and register updates passed.");
