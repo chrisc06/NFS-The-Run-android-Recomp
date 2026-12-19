@@ -297,6 +297,9 @@ class VulkanCommandProcessor : public CommandProcessor {
 
   void OnGammaRamp256EntryTableValueWritten() override;
   void OnGammaRampPWLValueWritten() override;
+#if defined(__ANDROID__)
+  void PrepareForWait(bool is_memory = false, u32 address = 0, u32 attempt = 0) override;
+#endif
   void OnPrimaryBufferEnd() override;
 
   void IssueSwap(u32 frontbuffer_ptr, u32 frontbuffer_width, u32 frontbuffer_height) override;
@@ -468,7 +471,7 @@ class VulkanCommandProcessor : public CommandProcessor {
    *
    * @return True when the submission completed, otherwise it stays open.
    */
-  bool EndSubmission(bool is_swap);
+  bool EndSubmission(bool is_swap, bool* can_retry = nullptr);
   bool AwaitAllQueueOperationsCompletion() {
     CheckSubmissionFenceAndDeviceLoss(GetCurrentSubmission());
     return !submission_open_ && submissions_in_flight_fences_.empty();
@@ -573,9 +576,9 @@ class VulkanCommandProcessor : public CommandProcessor {
   std::vector<VkSemaphore> semaphores_free_;
 
   bool submission_open_ = false;
-  // These slots have fixed addresses for the worker. They are reused only
-  // after WaitForMarkersThrough has retired the owning submission.
-  ExportSnapshot queued_exports_[4];
+  // Jobs retain pointers to these slots until the submission's fence retires.
+  std::array<ExportSnapshot, 8> queued_exports_{};
+  size_t QueuedExportSlots() const;
   u32 queued_export_index_ = 0;
 #if defined(__ANDROID__)
   // Streaming copies often arrive in bursts. Keep the two pixel snapshot
@@ -598,6 +601,10 @@ class VulkanCommandProcessor : public CommandProcessor {
   std::mutex marker_mutex_;
   std::condition_variable marker_changed_;
   std::deque<MarkerJob> marker_jobs_;
+#if defined(__ANDROID__)
+  // Command thread only. No job reaches the worker without a successful submit.
+  std::vector<MarkerJob> pending_exports_;
+#endif
   bool marker_stop_ = false;
   u64 delta_completed_ = 0;
   u64 delta_words_ = 0;

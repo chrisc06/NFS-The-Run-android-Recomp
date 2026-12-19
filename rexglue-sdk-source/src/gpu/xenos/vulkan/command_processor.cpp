@@ -46,6 +46,7 @@
 #include <rex/title.h>
 #include <rex/xenos/register.h>
 #include "gpu/xenos/vulkan/command_processor.h"
+#include "gpu/xenos/vulkan/export_batch.h"
 #include "gpu/xenos/vulkan/export_delta.h"
 #include "gpu/xenos/vulkan/float_constants.h"
 #include "gpu/xenos/vulkan/terrain_atlas.h"
@@ -2062,6 +2063,12 @@ void VulkanCommandProcessor::WaitForMarkersThrough(u64 submission) {
 }
 
 void VulkanCommandProcessor::ShutdownContext() {
+  // Draining may submit one last batch and start the worker. Join it afterwards.
+  AwaitAllQueueOperationsCompletion();
+#if defined(__ANDROID__)
+  // On device loss these jobs never acquired a fence. They own no terrain gates.
+  pending_exports_.clear();
+#endif
   if (marker_worker_.joinable()) {
     {
       std::lock_guard lock(marker_mutex_);
@@ -2071,7 +2078,6 @@ void VulkanCommandProcessor::ShutdownContext() {
     marker_worker_.join();
     marker_stop_ = false;
   }
-  AwaitAllQueueOperationsCompletion();
   InvalidateAllVertexBufferResidency();
   ShutdownOcclusionQueryResources();
 
@@ -3803,6 +3809,22 @@ void VulkanCommandProcessor::SetScissor(const VkRect2D& scissor) {
   }
 }
 
+#if defined(__ANDROID__)
+void VulkanCommandProcessor::PrepareForWait(bool is_memory, u32 address, u32 attempt) {
+  // Before an idle ring or WAIT_REG_MEM, make sure the GPU can actually
+  // produce the bytes the guest may be waiting for. Never wait on the CPU here.
+  if (submission_open_ && !pending_exports_.empty() &&
+      !export_batch::FlushForWait([this](bool& can_retry) {
+        return EndSubmission(false, &can_retry);
+      })) {
+    // The guest may need this result to issue more commands. Entering the
+    // idle loop after a failed flush would leave both threads waiting forever.
+    REXGPU_FATAL("Unable to submit pending Vulkan exports before a guest wait");
+  }
+  CommandProcessor::PrepareForWait(is_memory, address, attempt);
+}
+#endif
+
 void VulkanCommandProcessor::OnPrimaryBufferEnd() {
   if (GetVulkanSettings().submit_on_primary_buffer_end.Get() && submission_open_ &&
       CanEndSubmissionImmediately()) {
@@ -4494,7 +4516,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   if (compare_export && memexport_used_pixel && !memexport_used_vertex &&
       pixel_shader->GetUcodeDataHash() == 0xB91835967D8A1CE0ull &&
       GetVulkanSettings().queue_delta_exports.Get()) {
-    queued_snapshot = &queued_exports_[queued_export_index_++ % 4];
+    queued_snapshot = &queued_exports_[queued_export_index_++ % QueuedExportSlots()];
   }
   auto& snapshot = queued_snapshot ? *queued_snapshot : export_snapshot_;
   if (compare_export) {
@@ -4715,7 +4737,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
                  pixel_shader->GetUcodeDataHash() == 0x906A9447127FF7E3ull &&
                  memexport_total_size == 225280 && memexport_ranges_.size() == 1 &&
                  GetVulkanSettings().queue_pixel_exports.Get()) {
-        auto& slot = queued_exports_[queued_export_index_++ % 4];
+        auto& slot = queued_exports_[queued_export_index_++ % QueuedExportSlots()];
         if (!IssueDrawMemexportReadbackFullPath(memexport_total_size, nullptr, &slot)) {
           return draw_fail("queued_pixel_export");
         }
@@ -4741,6 +4763,10 @@ void VulkanCommandProcessor::ReleaseExportStaging(ExportSnapshot& slot) {
   if (slot.buffer) dfn.vkDestroyBuffer(device, slot.buffer, nullptr);
   if (slot.memory) dfn.vkFreeMemory(device, slot.memory, nullptr);
   slot = {};
+}
+
+size_t VulkanCommandProcessor::QueuedExportSlots() const {
+  return export_batch::Enabled() ? queued_exports_.size() : 4;
 }
 
 bool VulkanCommandProcessor::PrepareExportStaging(ExportSnapshot& slot, VkDeviceSize bytes) {
@@ -4831,34 +4857,58 @@ bool VulkanCommandProcessor::IssueDrawMemexportReadbackFullPath(u32 total_size,
 
   if (queued) {
     if (memexport_ranges_.size() != 1 || queued != &allocation) return false;
-    if (!EndSubmission(false) || submissions_in_flight_fences_.empty() ||
-        allocation.submission != GetCurrentSubmission() - 1) return false;
     const u32 address = memexport_ranges_.front().base_address_dwords << 2;
+    MarkerJob job{allocation.submission, VK_NULL_HANDLE, address, queued, total_size,
+                  snapshot != nullptr};
+    bool defer = false;
+#if defined(__ANDROID__)
+    const bool transfer =
+        queued == &transfer_exports_[transfers_issued_ % transfer_exports_.size()];
+    if (export_batch::Enabled()) {
+      // Flush before the next write could wrap onto a slot in this submission.
+      // Terrain readers can already be waiting for this specific map.
+      const auto& next = transfer
+          ? transfer_exports_[(transfers_issued_ + 1) % transfer_exports_.size()]
+          : queued_exports_[queued_export_index_ % QueuedExportSlots()];
+      defer = export_batch::CanDefer(terrain_map, pending_exports_.size(),
+                                      next.submission, GetCurrentSubmission());
+    }
+#endif
+    if (!defer) {
+      if (!EndSubmission(false) || submissions_in_flight_fences_.empty() ||
+          allocation.submission != GetCurrentSubmission() - 1) return false;
+      job.fence = submissions_in_flight_fences_.back();
+    }
     if (compact_atlas) {
       RecordExportCopy(address, TerrainAtlas::kBand, false);
       RecordExportCopy(address + TerrainAtlas::kStride, TerrainAtlas::kBand, false);
     } else {
       RecordExportCopy(address, total_size, false);
     }
-    if (!marker_worker_.joinable()) {
-      marker_worker_ = std::thread(&VulkanCommandProcessor::RunMarkerWorker, this);
-    }
-    {
-      std::lock_guard lock(marker_mutex_);
-      marker_jobs_.push_back({allocation.submission, submissions_in_flight_fences_.back(),
-                              address, queued, total_size, snapshot != nullptr});
 #if defined(__ANDROID__)
-      if (queued == &transfer_exports_[transfers_issued_ % transfer_exports_.size()]) {
-        marker_jobs_.back().transfer_id = ++transfers_issued_;
-        marker_jobs_.back().terrain_map = terrain_map;
-      }
-#endif
+    if (transfer) {
+      job.transfer_id = ++transfers_issued_;
+      job.terrain_map = terrain_map;
     }
-    marker_changed_.notify_one();
+    if (defer) {
+      pending_exports_.push_back(job);
+    } else
+#endif
+    {
+      if (!marker_worker_.joinable()) {
+        marker_worker_ = std::thread(&VulkanCommandProcessor::RunMarkerWorker, this);
+      }
+      {
+        std::lock_guard lock(marker_mutex_);
+        marker_jobs_.push_back(job);
+      }
+      marker_changed_.notify_one();
+    }
     if (snapshot) ++stats.delta_queued;
     static thread_local unsigned queued_count = 0;
     if (++queued_count <= 3 || queued_count % 300 == 0) {
-      std::fprintf(stderr, "VK QUEUED count=%u bytes=%u\n", queued_count, total_size);
+      std::fprintf(stderr, "VK QUEUED count=%u bytes=%u deferred=%u\n",
+                   queued_count, total_size, unsigned(defer));
     }
     return true;
   }
@@ -5934,7 +5984,9 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
   return true;
 }
 
-bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
+bool VulkanCommandProcessor::EndSubmission(bool is_swap, bool* can_retry) {
+  // Resource allocation failures are retryable only before recording ends.
+  if (can_retry) *can_retry = true;
   const gpu::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
   const gpu::vulkan::VulkanDevice::Functions& dfn = vulkan_device->GetFunctions();
   const VkDevice device = vulkan_device->GetDevice();
@@ -6026,6 +6078,7 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
     }
   }
 
+  if (can_retry) *can_retry = false;
   bool is_closing_frame = is_swap && frame_open_;
 
   if (is_closing_frame) {
@@ -6229,6 +6282,20 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
     command_buffers_writable_.pop_back();
     submissions_in_flight_fences_.push_back(fence);
     fences_free_.pop_back();
+#if defined(__ANDROID__)
+    if (!pending_exports_.empty()) {
+      if (!marker_worker_.joinable()) {
+        marker_worker_ = std::thread(&VulkanCommandProcessor::RunMarkerWorker, this);
+      }
+      {
+        std::lock_guard lock(marker_mutex_);
+        // Pending jobs precede the marker or synchronous export that closed
+        // this submission. The worker must see them in recording order.
+        export_batch::Publish(pending_exports_, marker_jobs_, fence);
+      }
+      marker_changed_.notify_one();
+    }
+#endif
 
     submission_open_ = false;
   }
