@@ -138,7 +138,9 @@ Look for `VK INDEX` beside `VK FRAME` in the trace. The reused count measures sk
 
 ### Reading Android thermal reports
 
-With `ANDROID_HOME` set, run `python android-game/thermal_report.py --serial SERIAL` for one reading. Add `--watch` to sample a running session. The optional `--background-on-severe` switch sends Home if the same game is still in front and the overall or a monitored sensor status reaches 3 or higher. The helper does not change thermal limits.
+With `ANDROID_HOME` set, run `python android-game/thermal_report.py --serial SERIAL` for one reading. Add `--watch` to sample a running session. The helper only reports readings. It does not background the game or change thermal limits.
+
+For a driving test, run `python android-game/race_capture.py CAPTURE_DIR --serial SERIAL --seconds 605` once the race is on screen. Use a new directory each time. This records the game surface’s presentation times and thermal readings together. Run the same command with just the directory to review it. Check the stage timer and the driving footage separately before drawing conclusions about game speed.
 
 The output keeps the overall status and live CPU, GPU, SoC, skin and battery entries separate when available. Android allows [vendor thermal readings](https://source.android.com/docs/core/power/thermal-mitigation) to represent mitigation thresholds. Treat the reported values as device telemetry. They cannot establish an exact physical temperature or clock speed.
 

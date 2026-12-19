@@ -1,11 +1,15 @@
 import json
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 import runpy
+import sys
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 tool = runpy.run_path(str(Path(__file__).resolve().parents[1] / "android-game/thermal_report.py"))
 parse = tool["parse_thermal"]
-should_background = tool["should_background"]
 
 DUMP = """Thermal Status: 1
 Cached temperatures:
@@ -26,13 +30,24 @@ class ThermalReports(unittest.TestCase):
         self.assertEqual(report["sensors"]["CPU"], {"reported": "58.228", "status": 0})
         self.assertEqual(report["sensors"]["SKIN"]["reported"], "39.523")
         self.assertEqual(report["sensors"]["BATTERY"]["reported"], "35.3")
-        self.assertFalse(should_background(report))
 
-    def test_critical_chip_with_light_overall(self):
-        report = parse(DUMP.replace("mName=GPU, mStatus=0", "mName=GPU, mStatus=4"))
-        self.assertEqual(report["overall"], 1)
-        self.assertTrue(should_background(report))
-        self.assertTrue(should_background(parse(DUMP.replace("Status: 1", "Status: 3"))))
+    def test_watch_reports_high_status_without_interrupting_game(self):
+        critical_gpu = DUMP.replace("mName=GPU, mStatus=0", "mName=GPU, mStatus=4")
+        severe_overall = DUMP.replace("Status: 1", "Status: 3")
+        output = StringIO()
+        with patch.object(sys, "argv", ["thermal_report.py", "--serial", "test", "--watch"]), \
+                patch.dict(sys.modules, build_paths=SimpleNamespace(sdk_home=lambda: Path("sdk"))), \
+                patch("time.sleep"), redirect_stdout(output), \
+                patch("subprocess.check_output", side_effect=["123", critical_gpu, "123",
+                                                             severe_overall, ""]) as shell:
+            tool["main"]()
+        first, second = map(json.loads, output.getvalue().splitlines())
+        self.assertEqual((first["overall"], first["sensors"]["GPU"]["status"]), (1, 4))
+        self.assertEqual(second["overall"], 3)
+        pid_command = "pidof local.nfs.run || true"
+        self.assertEqual([call.args[0][-1] for call in shell.call_args_list],
+                         [pid_command, "dumpsys thermalservice", pid_command,
+                          "dumpsys thermalservice", pid_command])
 
     def test_cached_only_is_unavailable(self):
         with self.assertRaises(ValueError):

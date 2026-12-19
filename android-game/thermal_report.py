@@ -27,11 +27,6 @@ def parse_thermal(text):
     return {"overall": int(overall[1]), "sensors": sensors}
 
 
-def should_background(report):
-    # The framework can still report LIGHT when a chip sensor reports CRITICAL.
-    return report["overall"] >= 3 or any(s["status"] >= 3 for s in report["sensors"].values())
-
-
 # Keep the requested policy names even when a vendor restricts access to stats.
 READ_STATES = """
 for policy in /sys/devices/system/cpu/cpufreq/policy[0-9]*; do
@@ -141,13 +136,11 @@ def main():
     mode.add_argument("--summary", nargs="+", metavar="JSONL",
                       help="Summarize saved one-second thermal logs without a connected device")
     parser.add_argument("--watch", action="store_true", help="Sample the current game process every second")
-    parser.add_argument("--background-on-severe", action="store_true",
-                        help="Return home if the foreground game reaches a severe thermal report")
     parser.add_argument("--cpu-frequencies", action="store_true",
                         help="Include system-wide average kHz by CPU policy over each interval")
     args = parser.parse_args()
     if args.summary:
-        if args.watch or args.cpu_frequencies or args.background_on_severe:
+        if args.watch or args.cpu_frequencies:
             parser.error("--summary cannot be combined with live capture options")
         for path in args.summary:
             try:
@@ -155,8 +148,6 @@ def main():
             except (OSError, ValueError) as error:
                 parser.error(f"{path}: {error}")
         return
-    if args.background_on_severe and not args.watch:
-        parser.error("--background-on-severe requires --watch")
 
     from build_paths import sdk_home
     adb = sdk_home() / "platform-tools/adb.exe"
@@ -188,12 +179,6 @@ def main():
         report["utc"] = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
         print(json.dumps(report), flush=True)
         if not args.watch:
-            return
-        if args.background_on_severe and should_background(report):
-            focus = shell("dumpsys window | grep mCurrentFocus || true")
-            if f" {PACKAGE}/" in focus and game_pid() == pid:
-                shell("input keyevent KEYCODE_HOME")
-                raise SystemExit("Sent Home for the current game after a severe thermal report")
             return
         time.sleep(1)
         if game_pid() != pid:
