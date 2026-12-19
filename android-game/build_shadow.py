@@ -32,7 +32,8 @@ def main():
     shaders = Path(__file__).resolve().parents[1] / "rexglue-sdk-source/src/gpu/xenos/shaders"
     for stem, symbol in (("shadow_resolve", "kShadowResolveCS"),
                          ("scene_color_resolve", "kSceneColorResolveCS"),
-                         ("scene_half_resolve", "kSceneHalfResolveCS")):
+                         ("scene_half_resolve", "kSceneHalfResolveCS"),
+                         ("post_resolve", "kPostResolveCS")):
         header = shaders / f"vulkan_spirv/{stem}_cs.h"
         text = build(args.tools, shaders, stem, symbol)
         if args.check:

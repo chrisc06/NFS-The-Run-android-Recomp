@@ -32,6 +32,7 @@
 #include <rex/xenos/register.h>
 #include "gpu/xenos/draw_state.h"
 #include "gpu/xenos/vulkan/command_processor.h"
+#include "gpu/xenos/vulkan/post_resolve.h"
 #include "gpu/xenos/vulkan/scene_color_resolve.h"
 #include "gpu/xenos/vulkan/shadow_resolve.h"
 #include "gpu/xenos/vulkan/deferred_command_buffer.h"
@@ -50,6 +51,7 @@
 namespace rex::gpu::vulkan {
 
 namespace shaders {
+#include "../shaders/vulkan_spirv/post_resolve_cs.h"
 #include "../shaders/vulkan_spirv/scene_color_resolve_cs.h"
 #include "../shaders/vulkan_spirv/scene_half_resolve_cs.h"
 #include "../shaders/vulkan_spirv/shadow_resolve_cs.h"
@@ -572,6 +574,7 @@ bool VulkanRenderTargetCache::Initialize(u32 shared_memory_binding_count) {
     if (shadow::Enabled()) InitializeFusedResolve(FusedPass::kShadow);
     if (scene_color::Enabled()) InitializeFusedResolve(FusedPass::kColor);
     if (scene_color::HalvesEnabled()) InitializeFusedResolve(FusedPass::kHalf);
+    if (post_resolve::Enabled()) InitializeFusedResolve(FusedPass::kPost);
   }
 
   for (size_t i = 0; i < static_cast<size_t>(draw_state::ResolveCopyShaderIndex::kCount); ++i) {
@@ -946,7 +949,7 @@ void VulkanRenderTargetCache::Shutdown(bool from_destructor) {
     }
   }
   direct_resolve_pipelines_.clear();
-  for (auto* fused : {&fused_shadow_, &fused_color_, &fused_half_}) {
+  for (auto* fused : {&fused_shadow_, &fused_color_, &fused_half_, &fused_post_}) {
     gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyPipeline, device, fused->pipeline);
     gpu::vulkan::objects::DestroyAndNullHandle(dfn.vkDestroyPipelineLayout, device, fused->layout);
   }
@@ -1094,9 +1097,13 @@ bool VulkanRenderTargetCache::Resolve(IPhysicalMemory& memory, VulkanSharedMemor
         resolve_info.GetCopyShader(GetDrawResolutionScaleX(), GetDrawResolutionScaleY(),
                                    copy_shader_constants, copy_group_count_x, copy_group_count_y);
     REX_ASSERT(copy_group_count_x && copy_group_count_y);
-    if (!draw_resolution_scaled &&
-        (fused_shadow_.pipeline || fused_color_.pipeline || fused_half_.pipeline) &&
-        copy_shader == draw_state::ResolveCopyShaderIndex::kFast32bpp1x2xMSAA &&
+    using CopyShader = draw_state::ResolveCopyShaderIndex;
+    const bool fuse_32 = copy_shader == CopyShader::kFast32bpp1x2xMSAA &&
+                         (fused_shadow_.pipeline || fused_color_.pipeline || fused_half_.pipeline);
+    const bool fuse_64 = fused_post_.pipeline &&
+                         (copy_shader == CopyShader::kFast64bpp1x2xMSAA ||
+                          copy_shader == CopyShader::kFull64bpp);
+    if (!draw_resolution_scaled && (fuse_32 || fuse_64) &&
         TryFusedResolve(resolve_info, shared_memory, texture_cache)) {
       // Preserve standard readback and subsequent EDRAM clear behavior.
       written_address_out = resolve_info.copy_dest_extent_start;
@@ -5742,20 +5749,21 @@ VkPipeline VulkanRenderTargetCache::GetDirectResolvePipeline(DirectResolvePipeli
 
 void VulkanRenderTargetCache::InitializeFusedResolve(FusedPass pass) {
   const bool depth = pass == FusedPass::kShadow;
-  const bool half = pass == FusedPass::kHalf;
+  const bool buffer_only = pass == FusedPass::kHalf || pass == FusedPass::kPost;
   using Layout = VulkanCommandProcessor::SingleTransientDescriptorLayout;
   const auto* device = command_processor_.GetVulkanDevice();
   const VkDescriptorSetLayout sets[] = {
       command_processor_.GetSingleTransientDescriptorLayout(
-          half ? Layout::kStorageBufferCompute : Layout::kStorageImageCompute),
+          buffer_only ? Layout::kStorageBufferCompute : Layout::kStorageImageCompute),
       depth ? descriptor_set_layout_sampled_image_x2_ : descriptor_set_layout_sampled_image_,
       command_processor_.GetSingleTransientDescriptorLayout(Layout::kStorageBufferCompute),
   };
   if (!sets[0] || !sets[1] || !sets[2]) return;
-  const VkPushConstantRange origin{VK_SHADER_STAGE_COMPUTE_BIT, 0, 3 * sizeof(u32)};
+  const u32 push_bytes = (pass == FusedPass::kPost ? 6u : 3u) * sizeof(u32);
+  const VkPushConstantRange origin{VK_SHADER_STAGE_COMPUTE_BIT, 0, push_bytes};
   VkPipelineLayoutCreateInfo info{};
   info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-  info.setLayoutCount = half ? 2u : 3u;
+  info.setLayoutCount = buffer_only ? 2u : 3u;
   info.pSetLayouts = sets;
   info.pushConstantRangeCount = 1;
   info.pPushConstantRanges = &origin;
@@ -5772,6 +5780,7 @@ void VulkanRenderTargetCache::InitializeFusedResolve(FusedPass pass) {
     case FusedPass::kShadow: create(fused_shadow_, shaders::kShadowResolveCS); break;
     case FusedPass::kColor: create(fused_color_, shaders::kSceneColorResolveCS); break;
     case FusedPass::kHalf: create(fused_half_, shaders::kSceneHalfResolveCS); break;
+    case FusedPass::kPost: create(fused_post_, shaders::kPostResolveCS); break;
   }
 }
 
@@ -5781,17 +5790,22 @@ bool VulkanRenderTargetCache::TryFusedResolve(const draw_state::ResolveRequest& 
                                               VulkanSharedMemory& shared_memory,
                                               VulkanTextureCache& texture_cache) {
   const bool depth = info.IsCopyingDepth();
-  const bool half = !depth && scene_color::IsHalfBase(info.copy_dest_base);
-  const auto& fused = depth ? fused_shadow_ : (half ? fused_half_ : fused_color_);
   const auto& dest = info.copy_dest_info;
   const auto& coords = info.copy_dest_coordinate_info;
   const auto& edram = depth ? info.depth_edram_info : info.color_edram_info;
+  const bool post = !depth && edram.format_is_64bpp;
+  const bool half = !depth && !post && scene_color::IsHalfBase(info.copy_dest_base);
+  const bool buffer_only = half || post;
+  auto& fused = buffer_only ? (post ? fused_post_ : fused_half_)
+                            : (depth ? fused_shadow_ : fused_color_);
   if (!fused.pipeline || dest.copy_dest_array || edram.msaa_samples != xenos::MSAASamples::k1X) {
     return false;
   }
   const u32 w = info.coordinate_info.width_div_8 * 8u, h = info.height_div_8 * 8u;
   const u32 bytes = info.copy_dest_extent_length;
   const u32 endian = static_cast<u32>(dest.copy_dest_endian);
+  const auto color_format = static_cast<xenos::ColorRenderTargetFormat>(edram.format);
+  const bool fixed = color_format == xenos::ColorRenderTargetFormat::k_16_16_16_16;
   if (depth) {
     if (dest.copy_dest_endian != xenos::Endian128::k8in32 ||
         edram.format != static_cast<u32>(xenos::DepthRenderTargetFormat::kD24S8) ||
@@ -5800,7 +5814,23 @@ bool VulkanRenderTargetCache::TryFusedResolve(const draw_state::ResolveRequest& 
                             coords.pitch_aligned_div_32, coords.offset_x_div_8, coords.offset_y_div_8)) {
       return false;
     }
-  } else if (edram.format != static_cast<u32>(xenos::ColorRenderTargetFormat::k_8_8_8_8) ||
+  } else if (post) {
+    // Match Full64 for fixed-point and Fast64 for a raw half-float copy.
+    // The shader reads raw lanes, so normalized/float transfer views must fall back.
+    const bool float_copy =
+        color_format == xenos::ColorRenderTargetFormat::k_16_16_16_16_FLOAT &&
+        dest.copy_dest_format == xenos::ColorFormat::k_16_16_16_16_FLOAT && !dest.copy_dest_exp_bias;
+    if (!(float_copy || (fixed && dest.copy_dest_format == xenos::ColorFormat::k_16_16_16_16)) ||
+        dest.copy_dest_endian != xenos::Endian128::k8in16 ||
+        coords.copy_sample_select != xenos::CopySampleSelect::k0 ||
+        !post_resolve::IsCopy(fixed, info.copy_dest_base, info.copy_dest_extent_start, bytes,
+                              w, h, coords.pitch_aligned_div_32, coords.offset_x_div_8,
+                              coords.offset_y_div_8) ||
+        GetColorOwnershipTransferVulkanFormat(color_format, edram.msaa_samples) !=
+            VK_FORMAT_R16G16B16A16_UINT) {
+      return false;
+    }
+  } else if (color_format != xenos::ColorRenderTargetFormat::k_8_8_8_8 ||
              dest.copy_dest_format != xenos::ColorFormat::k_8_8_8_8 || dest.copy_dest_exp_bias ||
              dest.copy_dest_number != xenos::SurfaceNumberFormat::kUnsignedRepeatingFraction) {
     return false;
@@ -5830,14 +5860,15 @@ bool VulkanRenderTargetCache::TryFusedResolve(const draw_state::ResolveRequest& 
   const auto& key = src_rt.GetKey();
   if (key.is_depth != depth ||
       (depth ? key.GetDepthFormat() != xenos::DepthRenderTargetFormat::kD24S8
-             : key.GetColorFormat() != xenos::ColorRenderTargetFormat::k_8_8_8_8) ||
+             : key.GetColorFormat() != color_format) ||
       key.msaa_samples != xenos::MSAASamples::k1X || key.GetPitchTiles() != pitch ||
       base < key.base_tiles || !src_rt.GetDescriptorSetTransferSource()) {
     return false;
   }
   const u32 delta = base - key.base_tiles;
-  const u32 src_x = (delta % pitch) * xenos::kEDRAMTileWidthSamples +
-                    info.coordinate_info.edram_offset_x_div_8 * 8u;
+  const u32 offset_x = info.coordinate_info.edram_offset_x_div_8;
+  const u32 src_x = post ? post_resolve::SourceX(delta % pitch, offset_x)
+                         : (delta % pitch) * xenos::kEDRAMTileWidthSamples + offset_x * 8u;
   const u32 src_y = (delta / pitch) * xenos::kEDRAMTileHeightSamples +
                     info.coordinate_info.edram_offset_y_div_8 * 8u;
   if (src_x + w > key.GetWidth() ||
@@ -5853,7 +5884,7 @@ bool VulkanRenderTargetCache::TryFusedResolve(const draw_state::ResolveRequest& 
   }
   VkDescriptorSet dst_set = memory_set;
   VulkanTextureCache::FusedWrite dst{};
-  if (!half) {
+  if (!buffer_only) {
     dst_set = command_processor_.AllocateSingleTransientDescriptor(Layout::kStorageImageCompute);
     if (!dst_set) return false;
     dst = texture_cache.BeginFusedWrite(info.copy_dest_base, endian, depth);
@@ -5873,8 +5904,8 @@ bool VulkanRenderTargetCache::TryFusedResolve(const draw_state::ResolveRequest& 
   writes[1].descriptorCount = 1;
   writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
   writes[1].pBufferInfo = &buffer;
-  device->GetFunctions().vkUpdateDescriptorSets(device->GetDevice(), half ? 1u : 2u,
-                                               half ? &writes[1] : writes, 0, nullptr);
+  device->GetFunctions().vkUpdateDescriptorSets(device->GetDevice(), buffer_only ? 1u : 2u,
+                                               buffer_only ? &writes[1] : writes, 0, nullptr);
   shared_memory.Use(VulkanSharedMemory::Usage::kComputeWrite,
                     {info.copy_dest_base, bytes});
   command_processor_.PushImageMemoryBarrier(
@@ -5891,19 +5922,18 @@ bool VulkanRenderTargetCache::TryFusedResolve(const draw_state::ResolveRequest& 
   const VkDescriptorSet sets[] = {dst_set, src_rt.GetDescriptorSetTransferSource(), memory_set};
   auto& cmd = command_processor_.GetDeferredCommandBuffer();
   cmd.CmdVkBindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, fused.layout,
-                              0, half ? 2u : 3u, sets, 0, nullptr);
-  const u32 origin[] = {src_x, src_y, half ? u32(dest.copy_dest_swap) : endian};
+                              0, buffer_only ? 2u : 3u, sets, 0, nullptr);
+  const u32 constants[] = {src_x, src_y, buffer_only ? u32(dest.copy_dest_swap) : endian,
+                           coords.pitch_aligned_div_32, u32(dest.copy_dest_exp_bias), u32(fixed)};
   cmd.CmdVkPushConstants(fused.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0,
-                         sizeof(origin), origin);
+                         post ? sizeof(constants) : 3 * sizeof(u32), constants);
   cmd.CmdVkDispatch(w >> 3, h >> 3, 1);
   // Partial writes invalidate every alias, including any previous full texture.
   texture_cache.MarkRangeAsResolved(info.copy_dest_base, bytes);
   if (dst.texture) dst.texture->UpdateAndWatch(shared_memory.AcquireLock());
-  static thread_local unsigned shadow_hits = 0, color_hits = 0, half_hits = 0;
-  auto& hits = depth ? shadow_hits : (half ? half_hits : color_hits);
-  if (++hits < 5 || (hits % 256) == 0) {
+  if (++fused.hits < 5 || (fused.hits % 256) == 0) {
     std::fprintf(stderr, "VK %s direct=%u dest=%08X backing=1 endian=%u\n",
-                 depth ? "SHADOW" : (half ? "HALF" : "COLOR"), hits, info.copy_dest_base, endian);
+                 fused.name, fused.hits, info.copy_dest_base, endian);
   }
   return true;
 }

@@ -324,6 +324,8 @@ public final class RunActivity extends SDLActivity {
                     testedDevice && getIntent().getBooleanExtra("fusedColor", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_FUSED_HALVES",
                     testedDevice && getIntent().getBooleanExtra("fusedHalves", false) ? "1" : "0", true);
+            android.system.Os.setenv("NFS_FUSED_POST",
+                    testedDevice && getIntent().getBooleanExtra("fusedPost", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_MIX_BLOCKS",
                     testedDevice && getIntent().getBooleanExtra("mixBlocks", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_STEREO_RAMP",
