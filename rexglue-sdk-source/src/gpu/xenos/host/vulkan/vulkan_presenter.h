@@ -46,8 +46,15 @@ class VulkanOverlayDrawContext final : public gpu::OverlayDrawContext {
         render_pass_(render_pass),
         render_pass_format_(render_pass_format) {}
 
-  VkCommandBuffer GetDrawCommandBuffer() const { return draw_command_buffer_; }
-  u64 GetSubmissionIndexCurrent() const { return submission_index_current_; }
+  bool SubmissionUsed() const { return submission_used_; }
+  VkCommandBuffer GetDrawCommandBuffer() const {
+    submission_used_ = true;
+    return draw_command_buffer_;
+  }
+  u64 GetSubmissionIndexCurrent() const {
+    submission_used_ = true;
+    return submission_index_current_;
+  }
   u64 GetSubmissionIndexCompleted() const { return submission_index_completed_; }
   VkRenderPass GetRenderPass() const { return render_pass_; }
   VkFormat GetRenderPassFormat() const { return render_pass_format_; }
@@ -59,6 +66,7 @@ class VulkanOverlayDrawContext final : public gpu::OverlayDrawContext {
   /** Has one subpass with one render_pass_format_ attachment. */
   VkRenderPass render_pass_;
   VkFormat render_pass_format_;
+  mutable bool submission_used_ = false;
 };
 
 class VulkanPresenter final : public Presenter {
@@ -434,8 +442,12 @@ class VulkanPresenter final : public Presenter {
   VulkanSubmissionTracker guest_output_image_refresher_submission_tracker_;
 #if REX_PLATFORM_ANDROID
   bool defer_refresh_fence_ = false;
+  bool skip_idle_overlay_ = false;
+  bool profile_present_ = false;
 #else
   static constexpr bool defer_refresh_fence_ = false;
+  static constexpr bool skip_idle_overlay_ = false;
+  static constexpr bool profile_present_ = false;
 #endif
 
   /** UI submission tracker whose submission index may be given to UI drawers. UI thread only. */

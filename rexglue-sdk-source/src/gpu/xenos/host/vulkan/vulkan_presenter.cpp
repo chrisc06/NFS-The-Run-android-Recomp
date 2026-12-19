@@ -1035,12 +1035,18 @@ bool VulkanPresenter::GuestOutputImage::Initialize() {
 }
 
 Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_drawers) {
+  using Clock = std::chrono::steady_clock;
+  const auto stamp = [enabled = profile_present_] {
+    return enabled ? Clock::now() : Clock::time_point{};
+  };
+  const auto wait_begin = stamp();
   u64 current_paint_submission_index = paint_context_.submission_tracker.GetCurrentSubmission();
   u64 paint_submission_count = static_cast<u64>(paint_context_.submissions.size());
   if (current_paint_submission_index >= paint_submission_count) {
     paint_context_.submission_tracker.AwaitSubmissionCompletion(current_paint_submission_index -
                                                                 paint_submission_count);
   }
+  const auto wait_end = stamp();
   const PaintContext::Submission& paint_submission =
       *paint_context_.submissions[current_paint_submission_index % paint_submission_count];
 
@@ -1069,9 +1075,11 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
 
   VkSemaphore acquire_semaphore = paint_submission.GetAcquireSemaphore();
   u32 swapchain_image_index;
+  const auto acquire_begin = stamp();
   VkResult acquire_result =
       dfn.vkAcquireNextImageKHR(device, paint_context_.swapchain, UINT64_MAX, acquire_semaphore,
                                 VK_NULL_HANDLE, &swapchain_image_index);
+  const auto acquire_end = stamp();
   switch (acquire_result) {
     case VK_SUCCESS:
     case VK_SUBOPTIMAL_KHR:
@@ -1379,6 +1387,7 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
     swapchain_image_clear_needed = false;
   }
 
+  bool ui_drawn = false;
   if (execute_ui_drawers) {
     VulkanOverlayDrawContext ui_draw_context(
         *this, paint_context_.swapchain_extent.width, paint_context_.swapchain_extent.height,
@@ -1386,6 +1395,7 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
         ui_submission_tracker_.UpdateAndGetCompletedSubmission(),
         paint_context_.swapchain_render_pass, paint_context_.swapchain_render_pass_format);
     ExecuteOverlayLayersFromUIThread(ui_draw_context);
+    ui_drawn = ui_draw_context.SubmissionUsed();
   }
 
   dfn.vkCmdEndRenderPass(draw_command_buffer);
@@ -1406,6 +1416,11 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
     // Released regardless of the result, so UI drawers retry failed work themselves.
     paint_context_.ui_setup_command_buffer_current_index = SIZE_MAX;
   }
+  // The Android touch HUD is a separate View. An empty ImGui callback
+  // needs no extra queue submission. Always fence UI setup or an overlay
+  // that obtained a command buffer or a submission index for resource use.
+  const bool track_ui = execute_ui_drawers &&
+                        (!skip_idle_overlay_ || ui_drawn || ui_setup_command_buffer_index != SIZE_MAX);
   command_buffers[command_buffer_count++] = draw_command_buffer;
   VkSemaphore present_semaphore =
       paint_context_.swapchain_present_semaphores[swapchain_image_index];
@@ -1419,11 +1434,12 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
   submit_info.pCommandBuffers = command_buffers;
   submit_info.signalSemaphoreCount = 1;
   submit_info.pSignalSemaphores = &present_semaphore;
+  const auto submit_begin = stamp();
   {
     VulkanSubmissionTracker::FenceAcquisition fence_acquisition(
         paint_context_.submission_tracker.AcquireFenceToAdvanceSubmission());
     VulkanSubmissionTracker::FenceAcquisition ui_fence_acquisition;
-    if (execute_ui_drawers) {
+    if (track_ui) {
       ui_fence_acquisition = ui_submission_tracker_.AcquireFenceToAdvanceSubmission();
     }
     VkResult submit_result;
@@ -1453,6 +1469,7 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
     }
   }
 
+  const auto submit_end = stamp();
   VkPresentInfoKHR present_info;
   present_info.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
   present_info.pNext = nullptr;
@@ -1463,6 +1480,7 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
   present_info.pImageIndices = &swapchain_image_index;
   present_info.pResults = nullptr;
   VkResult present_result;
+  const auto present_begin = stamp();
   {
     const VulkanDevice::Queue::Acquisition queue_acquisition =
         vulkan_device_->AcquireQueue(paint_context_.present_queue_family, 0);
@@ -1474,6 +1492,33 @@ Presenter::PaintResult VulkanPresenter::DriverPaintAndPresent(bool execute_ui_dr
   const auto present_now = std::chrono::steady_clock::now();
   const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
       present_now - since).count();
+  if (profile_present_) {
+    // Wall time includes contention on the graphics/present queue lock.
+    // These are host waits, not GPU timestamps or displayed frames.
+    struct Timing {
+      unsigned paints = 0, idle = 0, skipped = 0;
+      long long wait = 0, acquire = 0, submit = 0, present = 0, longest = 0;
+    };
+    static thread_local Timing stats;
+    auto us = [](Clock::duration d) {
+      return std::chrono::duration_cast<std::chrono::microseconds>(d).count();
+    };
+    ++stats.paints;
+    stats.idle += execute_ui_drawers && !ui_drawn && ui_setup_command_buffer_index == SIZE_MAX;
+    stats.skipped += execute_ui_drawers && !track_ui;
+    stats.wait += us(wait_end - wait_begin);
+    stats.acquire += us(acquire_end - acquire_begin);
+    stats.submit += us(submit_end - submit_begin);
+    stats.present += us(present_now - present_begin);
+    stats.longest = std::max<long long>(stats.longest, us(present_now - wait_begin));
+    if (elapsed_ms >= 1000) {
+      std::fprintf(stderr, "VK PAINT n=%u idle_ui=%u skipped_ui=%u wait_us=%lld acquire_us=%lld "
+                           "submit_us=%lld present_us=%lld max_paint_us=%lld\n",
+                   stats.paints, stats.idle, stats.skipped, stats.wait, stats.acquire,
+                   stats.submit, stats.present, stats.longest);
+      stats = {};
+    }
+  }
   if (elapsed_ms >= 1000) {
     std::fprintf(stderr, "VK PRESENT ms=%lld accepted=%u result=%d\n",
                  static_cast<long long>(elapsed_ms), presented, int(present_result));
@@ -1508,6 +1553,10 @@ bool VulkanPresenter::InitializeSurfaceIndependent() {
 #if REX_PLATFORM_ANDROID
   const char* defer = std::getenv("NFS_DEFER_REFRESH_FENCE");
   defer_refresh_fence_ = defer && defer[0] == '1' && !defer[1];
+  const char* skip = std::getenv("NFS_SKIP_IDLE_OVERLAY");
+  skip_idle_overlay_ = skip && skip[0] == '1' && !skip[1];
+  const char* profile = std::getenv("NFS_PROFILE_CPU");
+  profile_present_ = profile && profile[0] == '1' && !profile[1];
 #endif
   const VulkanDevice::Functions& dfn = vulkan_device_->GetFunctions();
   const VkDevice device = vulkan_device_->GetDevice();

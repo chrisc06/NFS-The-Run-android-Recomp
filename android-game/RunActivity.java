@@ -312,6 +312,8 @@ public final class RunActivity extends SDLActivity {
                     testedDevice && getIntent().getBooleanExtra("frameIdle", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_DEFER_REFRESH_FENCE",
                     testedDevice && getIntent().getBooleanExtra("deferRefreshFence", false) ? "1" : "0", true);
+            android.system.Os.setenv("NFS_SKIP_IDLE_OVERLAY",
+                    testedDevice && getIntent().getBooleanExtra("skipIdleOverlay", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_BATCH_EXPORTS",
                     testedDevice && getIntent().getBooleanExtra("batchExports", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_BATCH_TERRAIN",
