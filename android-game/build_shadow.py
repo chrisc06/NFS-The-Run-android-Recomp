@@ -36,7 +36,8 @@ def main():
                          ("post_resolve", "kPostResolveCS"),
                          ("hdr_resolve", "kHdrResolveCS"),
                          ("scene_reload", "kSceneReloadCS"),
-                         ("hdr_reload", "kHdrReloadCS")):
+                         ("hdr_reload", "kHdrReloadCS"),
+                         ("depth_reload", "kDepthReloadCS")):
         header = shaders / f"vulkan_spirv/{stem}_cs.h"
         text = build(args.tools, shaders, stem, symbol)
         if args.check:

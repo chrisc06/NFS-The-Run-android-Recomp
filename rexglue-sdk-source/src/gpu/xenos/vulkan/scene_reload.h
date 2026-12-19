@@ -29,6 +29,12 @@ constexpr bool Matches(bool hdr, std::uint32_t base, std::uint32_t endian,
                          (base == 0x0D8A5000 && width == 256 && height == 128));
 }
 
+// Only the scene's D24FS8 texture. The shadow cascades use D24S8 UNORM.
+constexpr bool MatchesDepth(std::uint32_t base, std::uint32_t endian,
+                            std::uint32_t width, std::uint32_t height) {
+  return base == 0x0FEC0000 && endian == 2 && width == 1024 && height == 560;
+}
+
 constexpr bool HasTiledLayout(bool hdr, std::uint32_t width, std::uint32_t height,
                               std::uint32_t pitch, std::uint32_t bytes) {
   return pitch == width * (hdr ? 8u : 4u) && bytes == pitch * ((height + 31u) & ~31u);

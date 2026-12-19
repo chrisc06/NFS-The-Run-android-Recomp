@@ -41,6 +41,7 @@ namespace shaders {
 #endif
 #include "../shaders/vulkan_spirv/scene_reload_cs.h"
 #include "../shaders/vulkan_spirv/hdr_reload_cs.h"
+#include "../shaders/vulkan_spirv/depth_reload_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_128bpb_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_128bpb_scaled_cs.h"
 #include "../shaders/vulkan_spirv/texture_load_16bpb_cs.h"
@@ -404,6 +405,7 @@ VulkanTextureCache::~VulkanTextureCache() {
 
   if (reload_rgba_) dfn.vkDestroyPipeline(device, reload_rgba_, nullptr);
   if (reload_hdr_) dfn.vkDestroyPipeline(device, reload_hdr_, nullptr);
+  if (reload_depth_) dfn.vkDestroyPipeline(device, reload_depth_, nullptr);
   if (reload_layout_) dfn.vkDestroyPipelineLayout(device, reload_layout_, nullptr);
 
   ShutdownScaledResolveBuffer();
@@ -1137,12 +1139,17 @@ std::unique_ptr<TextureCache::Texture> VulkanTextureCache::CreateTexture(Texture
       key.format == xenos::TextureFormat::k_8_8_8_8 && formats[0] == VK_FORMAT_R8G8B8A8_UNORM &&
       scene_reload::Matches(false, base, static_cast<u32>(key.endianness),
                             key.GetWidth(), key.GetHeight());
+  const bool reload_depth = reload_depth_ && simple && !key.signed_separate &&
+      key.format == xenos::TextureFormat::k_24_8_FLOAT && formats[0] == VK_FORMAT_R32_SFLOAT &&
+      scene_reload::MatchesDepth(base, static_cast<u32>(key.endianness),
+                                 key.GetWidth(), key.GetHeight());
+  const bool reload = reload_rgba || reload_hdr || reload_depth;
   if (reload_hdr) {
     // Store exact half-float bits through a UINT view, sample through SFLOAT.
     formats[1] = VK_FORMAT_R16G16B16A16_UINT;
     image_create_info.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
   }
-  bool fused_storage = depth || color || reload_rgba || reload_hdr;
+  bool fused_storage = depth || color || reload;
   if (fused_storage) image_create_info.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
   image_create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
   image_create_info.queueFamilyIndexCount = 0;
@@ -1181,12 +1188,12 @@ std::unique_ptr<TextureCache::Texture> VulkanTextureCache::CreateTexture(Texture
 
   auto texture = std::make_unique<VulkanTexture>(*this, key, image, allocation);
   texture->fused_storage = fused_storage && (depth || color);
-  if (fused_storage && (reload_rgba || reload_hdr)) {
+  if (fused_storage && reload) {
     VkImageViewCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     info.image = image;
     info.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    info.format = reload_hdr ? VK_FORMAT_R16G16B16A16_UINT : VK_FORMAT_R8G8B8A8_UNORM;
+    info.format = reload_hdr ? VK_FORMAT_R16G16B16A16_UINT : formats[0];
     info.subresourceRange = gpu::vulkan::objects::BuildSubresourceRange();
     VkImageView view = VK_NULL_HANDLE;
     if (vulkan_device->GetFunctions().vkCreateImageView(
@@ -1296,13 +1303,22 @@ void VulkanTextureCache::InitializeReload(VkDescriptorSetLayout storage_buffer) 
     reload_hdr_ = gpu::vulkan::objects::CreateComputePipeline(
         device, layout, shaders::kHdrReloadCS, sizeof(shaders::kHdrReloadCS));
   }
+  if (supports(VK_FORMAT_R32_SFLOAT)) {
+    reload_depth_ = gpu::vulkan::objects::CreateComputePipeline(
+        device, layout, shaders::kDepthReloadCS, sizeof(shaders::kDepthReloadCS));
+  }
 }
 
-bool VulkanTextureCache::TryReload(VulkanTexture& target, bool hdr) {
+bool VulkanTextureCache::TryReload(VulkanTexture& target, LoadShaderIndex load_shader) {
   const auto key = target.GetKey();
+  const bool hdr = key.format == xenos::TextureFormat::k_16_16_16_16_FLOAT;
+  const bool depth = key.format == xenos::TextureFormat::k_24_8_FLOAT;
+  const LoadShaderIndex expected = depth ? kLoadShaderIndexDepthFloat
+                                         : (hdr ? kLoadShaderIndex64bpb : kLoadShaderIndex32bpb);
+  if (load_shader != expected) return false;
   const u32 width = key.GetWidth(), height = key.GetHeight();
   const u32 bytes = target.GetGuestBaseSize();
-  const VkPipeline pipeline = hdr ? reload_hdr_ : reload_rgba_;
+  const VkPipeline pipeline = depth ? reload_depth_ : (hdr ? reload_hdr_ : reload_rgba_);
   if (!pipeline || target.IsForceLoad3DTiling() ||
       !scene_reload::HasTiledLayout(hdr, width, height,
                                    target.GetGuestLayout().base.row_pitch_bytes, bytes)) {
@@ -1355,7 +1371,7 @@ bool VulkanTextureCache::TryReload(VulkanTexture& target, bool hdr) {
     cmd.CmdVkPushConstants(reload_layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pitch), &pitch);
   }
   cmd.CmdVkDispatch(width / 8, height / 8, 1);
-  const u32 hits = ++reload_counts_[hdr];
+  const u32 hits = ++reload_counts_[depth ? 2 : (hdr ? 1 : 0)];
   if (hits <= 6 || (hits % 1024) == 0) {
     std::fprintf(stderr, "VK RELOAD bpp=%u n=%u base=%08X size=%ux%u bytes=%u\n",
                  hdr ? 64 : 32, hits, base, width, height, bytes);
@@ -1388,12 +1404,9 @@ bool VulkanTextureCache::LoadHostTextureDataFromResidentMemory(Texture& texture,
   const HostFormat& host_format =
       host_format_is_signed ? host_format_pair.format_signed : host_format_pair.format_unsigned;
   LoadShaderIndex load_shader = host_format.load_shader;
-  if (vulkan_texture.reload_view && load_base && !load_mips) {
-    const bool hdr = texture_key.format == xenos::TextureFormat::k_16_16_16_16_FLOAT;
-    if (load_shader == (hdr ? kLoadShaderIndex64bpb : kLoadShaderIndex32bpb) &&
-        TryReload(vulkan_texture, hdr)) {
-      return true;
-    }
+  if (vulkan_texture.reload_view && load_base && !load_mips &&
+      TryReload(vulkan_texture, load_shader)) {
+    return true;
   }
 #if defined(__ANDROID__)
   if (load_shader == kLoadShaderIndexBC3ASTC) {

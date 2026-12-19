@@ -342,12 +342,13 @@ class VulkanTextureCache final : public TextureCache {
 
   bool shadow_storage_supported_ = false;
   void InitializeReload(VkDescriptorSetLayout storage_buffer);
-  bool TryReload(VulkanTexture& target, bool hdr);
+  bool TryReload(VulkanTexture& target, LoadShaderIndex load_shader);
 
   VkPipelineLayout reload_layout_ = VK_NULL_HANDLE;
   VkPipeline reload_rgba_ = VK_NULL_HANDLE;
   VkPipeline reload_hdr_ = VK_NULL_HANDLE;
-  u32 reload_counts_[2] = {};
+  VkPipeline reload_depth_ = VK_NULL_HANDLE;
+  u32 reload_counts_[3] = {};
 
   bool color_storage_supported_ = false;
   // Include overlapping shadow mip tails and eligible full-size color images.
