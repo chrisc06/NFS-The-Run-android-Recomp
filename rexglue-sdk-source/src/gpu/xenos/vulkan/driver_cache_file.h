@@ -2,6 +2,8 @@
 
 #include <vulkan/vulkan_core.h>
 
+#include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -70,6 +72,16 @@ class DriverCacheFile {
     Save();
   }
 
+  // Called on the split-cache worker after releasing the draw waiter.
+  // Limit a long batch to one intermediate write. A completed batch can
+  // still save further growth, and a failed checkpoint can be retried.
+  using Clock = std::chrono::steady_clock;
+  void Checkpoint(Clock::time_point now) {
+    if (!cache_ || saved_ || checkpointed_ || now < checkpoint_at_) return;
+    checkpointed_ = true;
+    Save();
+  }
+
   VkPipelineCache get() const { return cache_; }
   size_t loaded_bytes() const { return loaded_; }
 
@@ -79,7 +91,7 @@ class DriverCacheFile {
   void Save() {
     size_t bytes = 0;
     if (read_(device_, cache_, &bytes, nullptr) != VK_SUCCESS ||
-        bytes <= sizeof(VkPipelineCacheHeaderVersionOne) || bytes <= loaded_) {
+        bytes <= sizeof(VkPipelineCacheHeaderVersionOne) || bytes <= std::max(loaded_, persisted_)) {
       return;
     }
     if (bytes > kMaxBytes) {
@@ -102,6 +114,7 @@ class DriverCacheFile {
       std::filesystem::remove(tmp, ec);
       std::fprintf(stderr, "VK CACHE write_failed file=%s\n", path_.filename().string().c_str());
     } else {
+      persisted_ = bytes;
       std::fprintf(stderr, "VK CACHE saved=%zu file=%s\n", bytes, path_.filename().string().c_str());
     }
   }
@@ -112,7 +125,9 @@ class DriverCacheFile {
   PFN_vkDestroyPipelineCache destroy_;
   VkPipelineCache cache_ = VK_NULL_HANDLE;
   size_t loaded_ = 0;
-  bool saved_ = false;
+  size_t persisted_ = 0;
+  bool saved_ = false, checkpointed_ = false;
+  const Clock::time_point checkpoint_at_ = Clock::now() + std::chrono::seconds(10);
 };
 
 }  // namespace rex::gpu::vulkan

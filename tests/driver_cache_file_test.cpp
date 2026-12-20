@@ -162,6 +162,46 @@ void RoundTrip() {
   CHECK(grown.copies == 1 && Read(tmp.file) == grown.result && !fs::exists(tmp.temp));
 }
 
+void PartialBatch() {
+  Scratch tmp;
+  using Clock = DriverCacheFile::Clock;
+  const auto early = Clock::now();
+  const auto late = early + std::chrono::minutes(1);
+  Driver driver;
+  driver.result = Blob(256);
+  {
+    DriverCacheFile owner(tmp.file, driver.device(), Properties(), Driver::Create,
+                          Driver::Get, Driver::Destroy);
+    owner.Checkpoint(early);
+    CHECK(!driver.queries);
+    owner.Checkpoint(late);
+    CHECK(driver.copies == 1 && Read(tmp.file) == driver.result);
+    driver.result = Blob(512);
+    owner.Checkpoint(late + std::chrono::minutes(1));
+    CHECK(driver.queries == 1 && Read(tmp.file) == Blob(256));
+  }
+  CHECK(driver.copies == 2 && Read(tmp.file) == driver.result);
+  Driver retry;
+  retry.result = Blob(768);
+  {
+    DriverCacheFile owner(tmp.file, retry.device(), Properties(), Driver::Create,
+                          Driver::Get, Driver::Destroy);
+    retry.read_result = VK_INCOMPLETE;
+    owner.Checkpoint(late);
+    CHECK(Read(tmp.file) == driver.result);
+    retry.read_result = VK_SUCCESS;
+  }
+  CHECK(retry.copies == 2 && Read(tmp.file) == retry.result);
+  Driver unchanged;
+  unchanged.result = Blob(1024);
+  {
+    DriverCacheFile owner(tmp.file, unchanged.device(), Properties(), Driver::Create,
+                          Driver::Get, Driver::Destroy);
+    owner.Checkpoint(late);
+  }
+  CHECK(unchanged.copies == 1 && Read(tmp.file) == unchanged.result);
+}
+
 void RejectBadFiles() {
   Scratch tmp;
   auto reject = [&] {
@@ -250,6 +290,7 @@ void PreserveLastGoodFile() {
 int main() {
   try {
     RoundTrip();
+    PartialBatch();
     RejectBadFiles();
     CreateFailures();
     PreserveLastGoodFile();

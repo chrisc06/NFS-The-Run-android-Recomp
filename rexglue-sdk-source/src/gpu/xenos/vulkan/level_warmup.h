@@ -59,7 +59,8 @@ class LevelWarmup {
   }
 
   using Create = std::function<bool(const Args&)>;
-  using OpenBatch = std::function<Create(uint32_t)>;
+  using AfterCreate = std::function<void()>;
+  using OpenBatch = std::function<Create(uint32_t, AfterCreate&)>;
 
   // Open the driver cache on the worker, before any pipeline is claimed.
   // Destroy it there too, after releasing the last draw waiter. A batch has
@@ -146,31 +147,50 @@ class LevelWarmup {
     }
   }
 
+  // A level batch can outlive a short session. Drain the newest index
+  // between compilations, before claiming another pipeline. No draw waits
+  // for file I/O, and only one worker may use the temporary file at a time.
+  bool saving_index_ = false;
+  void SavePending(std::unique_lock<std::mutex>& lock) {
+    while (!saving_index_ && !pending_.empty()) {
+      saving_index_ = true;
+      Index snapshot;
+      snapshot.swap(pending_);
+      lock.unlock();
+      Save(snapshot);
+      snapshot.clear();
+      lock.lock();
+      saving_index_ = false;
+    }
+  }
+
   void Run(const Create& shared_create) {
     size_t processed = 0;
     for (;;) {
       std::unique_lock lock(mutex_);
-      wake_.wait(lock, [&] { return stopping_ || !pending_.empty() || processed != generation_; });
-      Index snapshot;
-      snapshot.swap(pending_);
+      wake_.wait(lock, [&] {
+        return stopping_ || (!saving_index_ && !pending_.empty()) || processed != generation_;
+      });
+      SavePending(lock);
       const bool stop = stopping_;
       const bool changed = processed != generation_;
       processed = generation_;
       const uint32_t id = requested_;
       lock.unlock();
-      if (!snapshot.empty()) Save(snapshot);
       if (stop) return;
       if (!changed) continue;
       const auto batch = batches_.find(id);
       const auto start = Clock::now();
       size_t made = 0, failed = 0;
       const size_t count = batch == batches_.end() ? 0 : batch->second.size();
-      auto create = count && open_batch_ ? open_batch_(id) : shared_create;
+      AfterCreate after_create;
+      auto create = count && open_batch_ ? open_batch_(id, after_create) : shared_create;
       std::fprintf(stderr, "VK LEVEL id=%u queued=%zu\n", id, count);
       if (count) {
         for (const auto& args : batch->second) {
           {
-            std::lock_guard guard(mutex_);
+            std::unique_lock guard(mutex_);
+            SavePending(guard);
             if (stopping_ || processed != generation_) break;
             if (!claimed_.insert(args.pipeline).second) continue;
             busy_ = args.pipeline;
@@ -182,6 +202,7 @@ class LevelWarmup {
             busy_ = nullptr;
           }
           wake_.notify_all();
+          if (after_create) after_create();
         }
       }
       const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start);

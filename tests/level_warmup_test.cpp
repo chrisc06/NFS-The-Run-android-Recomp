@@ -88,7 +88,7 @@ void Seed(const fs::path& path) {
 void BatchLifetime() {
   Scratch temp;
   Seed(temp.index);
-  std::vector<std::uint32_t> opened, closed;
+  std::vector<std::uint32_t> opened, closed, checkpoints;
   std::vector<int> calls;
   std::binary_semaphore done{0};
   const auto main_thread = std::this_thread::get_id();
@@ -99,9 +99,10 @@ void BatchLifetime() {
     CHECK(warm.Defer(12, {&second}));
     CHECK(warm.Defer(21, {&third}));
     warm.ClaimForDraw(&first);
-    warm.StartBatches([&](std::uint32_t level) {
+    warm.StartBatches([&](std::uint32_t level, Warmup::AfterCreate& after_create) {
       wrong_thread |= main_thread == std::this_thread::get_id();
       opened.push_back(level);
+      after_create = [&, level] { checkpoints.push_back(level); };
       auto owner = std::shared_ptr<int>(new int(0), [&, level](int* p) {
         delete p;
         closed.push_back(level);
@@ -121,7 +122,33 @@ void BatchLifetime() {
   CHECK(!wrong_thread);
   CHECK((opened == std::vector<std::uint32_t>{100, 4000}));
   CHECK(opened == closed);
+  CHECK(checkpoints == opened);
   CHECK((calls == std::vector<int>{second, third}));
+}
+
+// A slow driver may still be compiling the first level when Android stops
+// the process. A new level assignment must survive without a clean shutdown.
+void IndexDuringBatch() {
+  Scratch temp;
+  Seed(temp.index);
+  Gate a, b;
+  Warmup warm(temp.index);
+  CHECK(warm.Defer(11, {&first}));
+  CHECK(warm.Defer(12, {&second}));
+  warm.Start([&](const Args& args) {
+    (args.pipeline == &first ? a : b).Pause();
+    return true;
+  });
+  warm.OnSwap(100);
+  a.Wait();
+  warm.Seen(987);
+  for (int i = 0; i < 60; ++i) warm.OnSwap(100);
+  a.resume.release();
+  b.Wait();
+  Warmup reopened(temp.index);
+  b.resume.release();
+  CHECK(reopened.Defer(987, {&third}));
+  CHECK(!a.timed_out && !b.timed_out);
 }
 
 void ColdToWarm() {
@@ -301,13 +328,14 @@ void ShutdownJoinsWorker() {
 int main() {
   try {
     ColdToWarm();
+    IndexDuringBatch();
     BatchLifetime();
     InvalidIndexFallsBack();
     DrawTakesPriority();
     CancelAndRevisit();
     ShutdownJoinsWorker();
     PromotionAtCapacity();
-    std::cout << "All seven level warmup tests passed.\n";
+    std::cout << "All eight level warmup tests passed.\n";
   } catch (const std::exception& e) {
     std::cerr << "Level warmup test failed at " << e.what() << '\n';
     return 1;

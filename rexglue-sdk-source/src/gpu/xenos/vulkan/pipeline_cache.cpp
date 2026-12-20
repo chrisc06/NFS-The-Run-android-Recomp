@@ -633,8 +633,9 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
   storage_.write_thread->SetName("Vulkan Storage writer");
 #if defined(__ANDROID__)
   if (split_cache) {
-    level_warmup_->StartBatches([this, open_cache](u32 level) {
+    level_warmup_->StartBatches([this, open_cache](u32 level, auto& after_create) {
       auto file = open_cache(level);
+      after_create = [file] { file->Checkpoint(DriverCacheFile::Clock::now()); };
       return [this, file = std::move(file)](const PipelineCreationArguments& args) {
         return CreatePipeline(args, VK_NULL_HANDLE, file->get());
       };
