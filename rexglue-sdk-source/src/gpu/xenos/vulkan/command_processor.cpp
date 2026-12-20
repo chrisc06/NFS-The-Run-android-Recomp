@@ -46,6 +46,7 @@
 #include <rex/title.h>
 #include <rex/xenos/register.h>
 #include "gpu/xenos/vulkan/command_processor.h"
+#include "gpu/xenos/vulkan/empty_stencil.h"
 #include "gpu/xenos/vulkan/export_batch.h"
 #include "gpu/xenos/vulkan/export_delta.h"
 #include "gpu/xenos/vulkan/float_constants.h"
@@ -4244,6 +4245,24 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   u32 normalized_color_mask =
       pixel_shader ? draw_state::GetNormalizedColorMask(regs, pixel_shader->GetWritesColorTargets())
                    : 0;
+
+#if defined(__ANDROID__)
+  static const bool skip_empty_stencil = [] {
+    const char* setting = std::getenv("NFS_EMPTY_STENCIL");
+    return setting && setting[0] == '1' && !setting[1];
+  }();
+  // Avoid handing a depth attachment to a four-sample pass and back
+  // when this draw cannot change it or produce any other output.
+  if (skip_empty_stencil && is_rasterization_done && !pixel_shader &&
+      vertex_shader->GetUcodeDataHash() == 0x46AF09623DC94FCAull &&
+      IsEmptyStencilDraw(normalized_depth_control.value, normalized_color_mask,
+                         regs.Get<xenos::reg::RB_SURFACE_INFO>().msaa_samples ==
+                             xenos::MSAASamples::k4X,
+                         vertex_shader->GetMemExportEMWritten() != 0, memexport_used_pixel,
+                         active_occlusion_query_.valid)) {
+    return true;
+  }
+#endif
 
   // Textures update before most other work because samplers depend on them.
   u32 used_texture_mask =
