@@ -127,6 +127,25 @@ class RaceCapture(unittest.TestCase):
         self.assertIn("Displayed 0.25 FPS across 4.00 s", output.getvalue())
         self.assertIn("worst 4000.00 ms", output.getvalue())
 
+    def test_rolling_rate_does_not_span_disconnected_polls(self):
+        part = [(i, i + 1) for i in range(59)]
+        other = [(i, i + 1) for i in range(1000, 1059)]
+        self.assertEqual(race.continuity(part + other), (59, 1, 941, None))
+        self.assertEqual(race.continuity(part + other + [(1059, 1070)]),
+                         (70, 1, 941, (70, 1000)))
+        with self.assertRaisesRegex(ValueError, "Conflicting"):
+            race.continuity([(1, 3), (2, 4)])
+
+    def test_ten_minutes_split_by_one_missing_present(self):
+        times = [i * SECOND // 60 for i in range(36002)]
+        pairs = list(zip(times, times[1:]))
+        self.assertEqual(race.continuity(pairs)[3], (SECOND, 0))
+        del pairs[18000]
+        longest, gaps, missing, worst = race.continuity(pairs)
+        self.assertEqual(sum(b - a for a, b in pairs), 600 * SECOND)
+        self.assertEqual(longest, 300 * SECOND)
+        self.assertEqual((gaps, missing, worst), (1, SECOND // 60, (SECOND, 0)))
+
     def test_windows_exclude_poll_gaps_and_show_missing_coverage(self):
         self.directory.mkdir()
         heat = (json.dumps({"utc": f"2026-01-01T00:0{minute}:01+00:00",
@@ -141,6 +160,9 @@ class RaceCapture(unittest.TestCase):
             race.report(self.directory)
         report = output.getvalue()
         self.assertIn("gaps over 3 s 1", report)
+        self.assertIn("Incomplete thermal readings for SOC, CPU, GPU, SKIN, BATTERY", report)
+        self.assertIn("Longest continuous display history 0.390 s, 1 gaps", report)
+        self.assertIn("Insufficient continuous history", report)
         self.assertIn("Displayed 46.51 FPS across 0.43 s", report)
         self.assertIn("p95 30.00 ms, worst 40.00 ms", report)
         self.assertIn("0 0.39 48.72 1\n60 0 n/a n/a\n120 0.04 25.0 1", report)

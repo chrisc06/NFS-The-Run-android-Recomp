@@ -96,21 +96,30 @@ def compare_cpu(paths):
 
 
 def shader_usage(text):
-    """Count recorded draws with a pixel shader. The three variants may overlap."""
+    """Keep distinct trace formats separate so missing counters never imply zero hits."""
     totals = {}
     for line in text.splitlines(keepends=True):
         if not line.startswith("VK SHADERS "):
             continue
         row = re.fullmatch(r"VK SHADERS swaps=(\d+) draws=(\d+) pixel=(\d+) "
-                           r"plain=(\d+) linear=(\d+) no_mask=(\d+)\r?\n", line)
+                           r"plain=(\d+) linear=(\d+) no_mask=(\d+)"
+                           r"(?: mixed=(\d+) slots=(\d+)(?: fixed=(\d+)"
+                           r"(?: single_mip=(\d+))?)?)?\r?\n", line)
         if not row:
             continue
-        swaps, draws, pixel, *variants = map(int, row.groups())
-        if not swaps or not pixel or draws < 500 * swaps or max(variants) > pixel:
+        swaps, draws, pixel, plain, linear, no_mask, mixed, slots, fixed, mip = (
+            int(value) if value is not None else None for value in row.groups())
+        # Plain, mixed and fixed are exclusive. Single-mip can overlap any of them.
+        if (not swaps or not pixel or pixel > draws or draws < 500 * swaps
+                or max(linear, no_mask, mip or 0) > pixel
+                or plain + (mixed or 0) + (fixed or 0) > pixel
+                or (mixed is not None and not mixed <= slots <= 12 * mixed)):
             continue
         band = draws // swaps // 250 * 250
-        group = totals.setdefault(band, [0] * 4)
-        for i, count in enumerate([pixel, *variants]):
+        counters = [pixel, plain, linear, no_mask]
+        counters.extend(n for n in (mixed, slots, fixed, mip) if n is not None)
+        group = totals.setdefault((len(counters), band), [0] * len(counters))
+        for i, count in enumerate(counters):
             group[i] += count
     return totals
 
@@ -182,11 +191,18 @@ def report(path):
         print(f"{band}-{band + 249}", n, f"{1000 * n / ms:.2f}", f"{process / n:.2f}",
               f"{command / n:.2f}", f"{process / ms:.2f}")
 
-    shaders = shader_usage(text)
-    if shaders:
-        print("Pixel draws by draws/frame  pixel_draws  plain_pct  linear_pct  no_mask_pct")
-    for band, (pixel, *variants) in sorted(shaders.items()):
-        print(f"{band}-{band + 249}", pixel, *(f"{100 * n / pixel:.2f}" for n in variants))
+    columns = ("pixel_draws", "plain_pct", "linear_pct", "no_mask_pct", "mixed_pct",
+               "slots/mixed_draw", "fixed_pct", "single_mip_pct")
+    previous = None
+    for (width, band), counts in sorted(shader_usage(text).items()):
+        if width != previous:
+            print("Pixel draws by draws/frame ", "  ".join(columns[:width]))
+            previous = width
+        pixel = counts[0]
+        values = [f"{100 * n / pixel:.2f}" for n in counts[1:]]
+        if width >= 6:
+            values[4] = f"{counts[5] / counts[4]:.2f}" if counts[4] else "n/a"
+        print(f"{band}-{band + 249}", pixel, *values)
 
     usage = descriptor_usage(text)
     if usage:
@@ -199,7 +215,7 @@ def report(path):
 PRESENT_ROW = re.compile(r"\s*-?\d+\s+(-?\d+)\s+(-?\d+)\s*")
 
 
-def display_samples(text, window=None):
+def display_history(text, window=None):
     """Unique adjacent presents and frame-ready delays for a single layer."""
     # AOSP FrameTracker::dumpStats emits desired, actual and ready times (ns).
     # Each poll repeats a bounded history. Never time the gap between polls.
@@ -225,7 +241,12 @@ def display_samples(text, window=None):
         if 0 < ready <= actual:
             delays[actual] = actual - ready
         previous = actual
-    return sorted(b - a for a, b in intervals), sorted(delays.values())
+    return sorted(intervals), sorted(delays.values()), origin
+
+
+def display_samples(text, window=None):
+    intervals, delays, _ = display_history(text, window)
+    return sorted(b - a for a, b in intervals), delays
 
 
 def present_intervals(text):

@@ -12,7 +12,7 @@ import subprocess
 import time
 
 from build_paths import sdk_home
-from compare_frames import PRESENT_ROW, display_samples
+from compare_frames import PRESENT_ROW, display_history, display_samples
 from thermal_report import PACKAGE, parse_thermal, summarize
 
 
@@ -44,6 +44,26 @@ def latest(raw):
                default=0)
 
 
+def continuity(pairs):
+    """Measure uninterrupted display history and the slowest 60 adjacent intervals."""
+    longest = missing = gaps = 0
+    worst = None
+    start = 0
+    for i, (a, b) in enumerate(pairs):
+        if i and a != pairs[i - 1][1]:
+            if a < pairs[i - 1][1]:
+                raise ValueError("Conflicting game surface histories")
+            gaps += 1
+            missing += a - pairs[i - 1][1]
+            start = i
+        longest = max(longest, b - pairs[start][0])
+        if i - start >= 59:
+            begin = pairs[i - 59][0]
+            if worst is None or b - begin > worst[0]:
+                worst = b - begin, begin
+    return longest, gaps, missing, worst
+
+
 def report(directory):
     with (directory / "hal.jsonl").open(encoding="utf-8") as samples:
         heat = summarize(samples)
@@ -53,16 +73,37 @@ def report(directory):
         print(f"{sensor} normal {data['counts'][0]}/{heat['samples']}, "
               f"first elevated {data['first_nonzero_s']} s")
     text = (directory / "pacing.txt").read_text(encoding="utf-8")
-    intervals, _ = display_samples(text)
+    pairs, _, origin = display_history(text)
+    intervals = sorted(b - a for a, b in pairs)
     if not intervals:
         raise ValueError("No adjacent presents captured")
+    longest, gaps, missing, worst = continuity(pairs)
+    print(f"Longest continuous display history {longest / 1e9:.3f} s, "
+          f"{gaps} gaps missing {missing / 1e6:.2f} ms")
+    if worst:
+        duration, begin = worst
+        print(f"Slowest 60 consecutive intervals {60e9 / duration:.2f} FPS "
+              f"at {(begin - origin) / 1e9:.3f} s")
+    if longest < 600_000_000_000 or heat["span_s"] < 600:
+        print("Insufficient continuous history for a ten-minute run.")
+    sensors = ("overall", "SOC", "CPU", "GPU", "SKIN", "BATTERY")
+    incomplete = [name for name in sensors if name not in heat["statuses"] or
+                  sum(heat["statuses"][name]["counts"]) != heat["samples"]]
+    if incomplete:
+        print("Incomplete thermal readings for", ", ".join(incomplete))
     sampled = sum(intervals) / 1e9
     print(f"Displayed {len(intervals) / sampled:.2f} FPS across {sampled:.2f} s of adjacent "
           f"presents, p95 {intervals[(95 * len(intervals) - 1) // 100] / 1e6:.2f} ms, "
           f"worst {intervals[-1] / 1e6:.2f} ms")
     print("start_s covered_s fps over_25ms")
+    minutes = {}
+    minute_ns = 60_000_000_000
+    for a, b in pairs:
+        minute = (a - origin) // minute_ns
+        if (b - origin) // minute_ns == minute:
+            minutes.setdefault(minute, []).append(b - a)
     for start in range(0, int(heat["span_s"]) + 1, 60):
-        timing, _ = display_samples(text, (start * 10**9, (start + 60) * 10**9))
+        timing = minutes.get(start // 60)
         if timing:
             print(start, round(sum(timing) / 1e9, 2), round(len(timing) * 1e9 / sum(timing), 2),
                   sum(ns > 25_000_000 for ns in timing))

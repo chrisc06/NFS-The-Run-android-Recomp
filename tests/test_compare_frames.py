@@ -49,6 +49,31 @@ class FrameReports(unittest.TestCase):
                 + first.replace("pixel=100", "pixel=0") + first.rstrip())
         self.assertEqual(self.row(text), ["3000-3249", "400", "50.00", "80.00", "75.00"])
 
+    def test_current_shader_counters_and_slot_weights(self):
+        first = ("VK SHADERS swaps=1 draws=3110 pixel=100 plain=20 linear=80 no_mask=95 "
+                 "mixed=10 slots=12 fixed=40 single_mip=100\n")
+        second = ("VK SHADERS swaps=2 draws=6200 pixel=300 plain=180 linear=240 no_mask=205 "
+                  "mixed=30 slots=68 fixed=80 single_mip=20\r\n")
+        self.assertEqual(self.row(first + second),
+                         ["3000-3249", "400", "50.00", "80.00", "75.00",
+                          "10.00", "2.00", "30.00", "30.00"])
+
+    def test_old_traces_do_not_dilute_new_hit_rates(self):
+        common = "VK SHADERS swaps=1 draws=820 pixel=750 plain=200 linear=210 no_mask=11"
+        mixed = common + " mixed=0 slots=0"
+        fixed = mixed + " fixed=510"
+        new = fixed + " single_mip=400"
+        result = tool["shader_usage"]("\n".join([common, mixed, fixed, new, ""]))
+        self.assertEqual([result[n, 750][0] for n in (4, 6, 7, 8)], [750] * 4)
+        self.assertEqual(self.row(mixed + "\n")[-1], "n/a")
+
+    def test_ignore_incomplete_or_impossible_shader_counters(self):
+        common = "VK SHADERS swaps=1 draws=820 pixel=750 plain=200 linear=210 no_mask=11"
+        for tail in (" mixed=1", " mixed=1 slots=0", " mixed=1 slots=13",
+                     " mixed=40 slots=40 fixed=511", " mixed=0 slots=0 fixed=0 single_mip=751"):
+            self.assertFalse(tool["shader_usage"](common + tail + "\n"))
+        self.assertFalse(tool["shader_usage"](common.replace("pixel=750", "pixel=821") + "\n"))
+
     def test_descriptor_use_weighted_by_requests(self):
         pc = "VK FRAME ms=1000 swaps=10 draws=31000\n"
         first = "VK TEXTURES requests=20 reused=10 writes=10\n"
