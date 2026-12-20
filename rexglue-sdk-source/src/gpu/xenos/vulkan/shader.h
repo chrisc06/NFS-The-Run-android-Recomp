@@ -42,6 +42,12 @@ class VulkanShader : public SPIRVShader {
 
   u32 SelectPlainSlots(u32 eligible) { return plain_slots_.Select(eligible); }
 
+  // The key describes every low slot, so only an exact match is reusable.
+  u32 SelectFixedSigns(u32 key) {
+    if (!fixed_signs_) fixed_signs_ = key;
+    return key == fixed_signs_ ? key : 0;
+  }
+
   size_t GetTextureBindingLayoutUserUID() const { return texture_binding_layout_user_uid_; }
   size_t GetSamplerBindingLayoutUserUID() const { return sampler_binding_layout_user_uid_; }
   /**
@@ -59,6 +65,7 @@ class VulkanShader : public SPIRVShader {
   const gpu::vulkan::VulkanDevice* vulkan_device_;
 
   PlainSlotPattern plain_slots_;
+  u32 fixed_signs_ = 0;
   std::atomic_flag binding_layout_user_uids_set_up_;
   size_t texture_binding_layout_user_uid_ = 0;
   size_t sampler_binding_layout_user_uid_ = 0;

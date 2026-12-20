@@ -82,7 +82,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       u32 omit_alpha_to_mask : 1;
       /** Zero preserves per-target gamma selection in existing shader cache keys. */
       u32 linear_color_outputs : 1;
-      /** All bound textures are unsigned and use fractional sampling. */
+      /** All plain if mask is zero, fixed signs if mask is nonzero. */
       u32 plain_texture_samples : 1;
       // Zero for existing pipeline records, including the all-plain case.
       u32 plain_slot_mask : 12;
@@ -557,8 +557,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
   bool UsesPlainTextureSamples(u32 slot) const {
     if (!IsPixelShader() || !features_.image_view_format_swizzle) return false;
     const auto pixel = GetSPIRVShaderModification().pixel;
-    return pixel.plain_texture_samples ||
-           (slot < 12 && (pixel.plain_slot_mask & (1u << slot)));
+    if (pixel.plain_texture_samples) return !pixel.plain_slot_mask;
+    return slot < 12 && (pixel.plain_slot_mask & (1u << slot));
   }
 
   bool IsExecutionModeEarlyFragmentTests() const {

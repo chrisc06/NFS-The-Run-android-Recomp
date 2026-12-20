@@ -106,6 +106,17 @@ class REX_GPU_XENOS_API TextureCache : public rex::NonCopyable {
 
   virtual void RequestTextures(u32 used_texture_mask);
 
+  // Pipeline selection precedes RequestTextures. An invalidated binding may
+  // still hold the previous draw's signs. Use the same key validation as the
+  // subsequent request (including the unsigned fallback for invalid keys).
+  u8 GetPendingTextureSigns(u32 slot, const xenos::TextureFetch& fetch) const {
+    if (texture_bindings_in_sync_ & (u32{1} << slot)) return GetActiveTextureSwizzledSigns(slot);
+    TextureKey key;
+    u8 signs;
+    GetTextureKeyFromFetchConstant(fetch, key, &signs);
+    return signs;
+  }
+
   // Active textures are those of the latest RequestTextures call.
 
   u32 GetActiveTextureHostSwizzle(u32 fetch_constant_index) const {

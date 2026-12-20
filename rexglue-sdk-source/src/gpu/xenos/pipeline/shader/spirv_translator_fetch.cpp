@@ -21,6 +21,7 @@
 #include <rex/assert.h>
 #include "gpu/xenos/pipeline/shader/spirv_translator.h"
 #include <rex/bit.h>
+#include "gpu/xenos/vulkan/plain_samples.h"
 
 namespace rex::gpu {
 
@@ -1097,6 +1098,19 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                                       id_vector_temp_),
           spv::NoPrecision);
       u32 swizzled_signs_word_offset = 8 * (fetch_constant_index & 3);
+      unsigned fixed_key = 0;
+      if (IsPixelShader() && features_.image_view_format_swizzle &&
+          fetch_constant_index < vulkan::FixedSigns::kSlots) {
+        const auto pixel = GetSPIRVShaderModification().pixel;
+        if (pixel.plain_texture_samples) fixed_key = pixel.plain_slot_mask;
+      }
+      // Keep the normal signed fetch, bias and gamma operations. A literal
+      // sign byte lets the driver eliminate unreachable paths per component.
+      const unsigned fixed_signs = vulkan::FixedSigns::Decode(fixed_key, fetch_constant_index);
+      if (fixed_key) {
+        swizzled_signs_word = builder_->makeUintConstant(fixed_signs);
+        swizzled_signs_word_offset = 0;
+      }
 
       spv::Builder::TextureParameters texture_parameters = {};
 
@@ -1158,7 +1172,8 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
 
         spv::Id swizzled_signs[4] = {};
         spv::Id result_is_signed[4] = {};
-        const bool plain_samples = UsesPlainTextureSamples(fetch_constant_index);
+        const bool plain_samples =
+            fixed_key ? !fixed_signs : UsesPlainTextureSamples(fetch_constant_index);
         spv::Id is_any_unsigned = spv::NoResult;
         spv::Id is_any_signed = spv::NoResult;
         if (!plain_samples) {
@@ -1827,7 +1842,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
         // num_format is applied after signs and gamma. Fixed-point textures sample as
         // normalized host values, so an integer num_format scales them back to guest
         // integer units here. Ported from Xenia Canary d119505289.
-        if (!plain_samples) {
+        if (!plain_samples && !fixed_key) {
           id_vector_temp_.clear();
           id_vector_temp_.push_back(
               builder_->makeIntConstant(kSystemConstantTextureIntegerScaleBits));

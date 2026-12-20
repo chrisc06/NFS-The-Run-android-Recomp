@@ -65,4 +65,43 @@ int main() {
   assert(!invalid.all && !invalid.mask);
   auto empty = ClassifyPlainSamples(std::array<Binding, 0>{}, read, true);
   assert(!empty.all && !empty.mask);
+
+  // Every nonempty mask, with each supported swizzled sign byte. Include
+  // duplicate bindings and exercise the boundary between fixed and dynamic.
+  registers = {};
+  std::array<Binding, 12> slots{};
+  for (unsigned i = 0; i < 11; ++i) slots[i] = {i};
+  slots[11] = {2};
+  registers[10].num_format = 1;
+  unsigned signs = 0;
+  auto fixed = [&] {
+    return ClassifyFixedSigns(slots, read, [&](unsigned, Fetch) { return signs; });
+  };
+  for (auto value : FixedSigns::kSigns) {
+    signs = value;
+    for (unsigned mask = 1; mask <= FixedSigns::kMask; ++mask) {
+      for (unsigned i = 0; i < 10; ++i) {
+        registers[i].dword_0 = mask & (1u << i) ? 6 : 2;
+      }
+      const unsigned key = fixed();
+      assert(key && key < 4096);
+      for (unsigned i = 0; i < 10; ++i) {
+        assert(FixedSigns::Decode(key, i) == (mask & (1u << i) ? signs : 0));
+      }
+      assert(!FixedSigns::Decode(key, 10) && !FixedSigns::Decode(key, 32));
+    }
+  }
+  for (signs = 0; signs <= 255; ++signs) {
+    assert(bool(fixed()) == (signs == 0x55 || signs == 0xAA || signs == 0x3F || signs == 0xFF));
+  }
+  signs = 0x55;
+  assert(!ClassifyFixedSigns(slots, read, [](unsigned i, Fetch) { return i ? 0x55 : 0xAA; }));
+  registers[9].num_format = 1;
+  assert(!fixed());
+  registers[9] = {Fetch::Type::kInvalidTexture};
+  assert(!fixed());
+  registers[9] = {};
+  slots[11] = {32};
+  assert(!fixed());
+  assert(!ClassifyFixedSigns(std::array<Binding, 0>{}, read, [](unsigned, Fetch) { return 0; }));
 }

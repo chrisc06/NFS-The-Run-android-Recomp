@@ -141,6 +141,9 @@ class VulkanCommandProcessor : public CommandProcessor {
                                bool blocking) override;
 
   const VulkanSettings& GetVulkanSettings() const;
+  u8 GetPendingTextureSigns(u32 slot, const xenos::TextureFetch& fetch) const {
+    return texture_cache_->GetPendingTextureSigns(slot, fetch);
+  }
 
   gpu::vulkan::VulkanDevice* GetVulkanDevice() const {
     return static_cast<const gpu::vulkan::VulkanProvider*>(graphics_system_->GetProvider())

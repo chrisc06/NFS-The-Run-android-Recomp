@@ -77,6 +77,14 @@ namespace rex::gpu::vulkan {
 namespace {
 
 #if defined(__ANDROID__)
+bool UseFixedSigns() {
+  static const bool enabled = [] {
+    const char* setting = std::getenv("NFS_FIXED_SIGNS");
+    return setting && setting[0] == '1' && !setting[1];
+  }();
+  return enabled;
+}
+
 bool UseMixedSamples() {
   static const bool enabled = [] {
     const char* setting = std::getenv("NFS_MIXED_SAMPLES");
@@ -322,6 +330,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
           const auto& settings = command_processor_.GetVulkanSettings();
           if ((mod.pixel.linear_color_outputs && !settings.specialize_linear_outputs.Get()) ||
               (mod.pixel.plain_texture_samples && !settings.specialize_plain_samples.Get()) ||
+              (mod.pixel.plain_texture_samples && mod.pixel.plain_slot_mask && !UseFixedSigns()) ||
               (mod.pixel.plain_slot_mask &&
                (!UseMixedSamples() || !settings.specialize_plain_samples.Get())) ||
               (mod.pixel.omit_alpha_to_mask && !settings.specialize_alpha_to_mask.Get())) {
@@ -907,7 +916,18 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentPixelShaderMo
           shader.GetTextureBindings(), [&](u32 index) { return regs.GetTextureFetch(index); },
           UseMixedSamples());
       modification.pixel.plain_texture_samples = plain.all;
-      if (plain.mask) {
+      if (!plain.all && UseMixedSamples() && UseFixedSigns()) {
+        const auto key = ClassifyFixedSigns(
+            shader.GetTextureBindings(), [&](u32 slot) { return regs.GetTextureFetch(slot); },
+            [&](u32 slot, const auto& fetch) {
+              return command_processor_.GetPendingTextureSigns(slot, fetch);
+            });
+        if (const u32 fixed = shader.SelectFixedSigns(key)) {
+          modification.pixel.plain_texture_samples = 1;
+          modification.pixel.plain_slot_mask = fixed;
+        }
+      }
+      if (!modification.pixel.plain_texture_samples && plain.mask) {
         modification.pixel.plain_slot_mask = shader.SelectPlainSlots(plain.mask);
       }
     }
