@@ -109,6 +109,7 @@ struct FrameStats {
   unsigned measured_batches = 0;
 #if defined(__ANDROID__)
   unsigned pixel_draws = 0, plain_draws = 0, linear_draws = 0, no_mask_draws = 0;
+  unsigned mixed_draws = 0, mixed_slots = 0;
 #endif
   unsigned index_draws = 0, index_binds = 0;
   unsigned constant_requests = 0, constant_hits = 0;
@@ -192,9 +193,9 @@ void ReportCpuUsage(long long elapsed_ms) {
 #if defined(__ANDROID__)
     if (stats.pixel_draws) {
       std::fprintf(stderr,
-                   "VK SHADERS swaps=%u draws=%u pixel=%u plain=%u linear=%u no_mask=%u\n",
+                   "VK SHADERS swaps=%u draws=%u pixel=%u plain=%u linear=%u no_mask=%u mixed=%u slots=%u\n",
                    stats.swaps, stats.draws, stats.pixel_draws, stats.plain_draws,
-                   stats.linear_draws, stats.no_mask_draws);
+                   stats.linear_draws, stats.no_mask_draws, stats.mixed_draws, stats.mixed_slots);
     }
 #endif
   }
@@ -4744,6 +4745,10 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type, u32 index
   if (count_shader_draws && pixel_shader) {
     ++stats.pixel_draws;
     stats.plain_draws += pixel_shader_modification.pixel.plain_texture_samples;
+    if (const u32 mask = pixel_shader_modification.pixel.plain_slot_mask) {
+      ++stats.mixed_draws;
+      stats.mixed_slots += rex::BitCount(mask);
+    }
     stats.linear_draws += pixel_shader_modification.pixel.linear_color_outputs;
     stats.no_mask_draws += pixel_shader_modification.pixel.omit_alpha_to_mask;
   }

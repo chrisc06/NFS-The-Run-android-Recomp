@@ -1158,7 +1158,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
 
         spv::Id swizzled_signs[4] = {};
         spv::Id result_is_signed[4] = {};
-        const bool plain_samples = UsesPlainTextureSamples();
+        const bool plain_samples = UsesPlainTextureSamples(fetch_constant_index);
         spv::Id is_any_unsigned = spv::NoResult;
         spv::Id is_any_signed = spv::NoResult;
         if (!plain_samples) {
@@ -1405,7 +1405,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
             }
             texture_parameters.coords =
                 builder_->createCompositeConstruct(type_float3, id_vector_temp_);
-            SampleTexture(texture_parameters, image_operands_mask, image_3d_unsigned,
+            SampleTexture(plain_samples, texture_parameters, image_operands_mask, image_3d_unsigned,
                           image_3d_signed, sampler, is_any_unsigned, is_any_signed,
                           sample_result_unsigned_3d, sample_result_signed_3d);
           }
@@ -1569,7 +1569,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
             id_vector_temp_.push_back(layer_0_coordinate);
             texture_parameters.coords =
                 builder_->createCompositeConstruct(type_float3, id_vector_temp_);
-            SampleTexture(texture_parameters, image_operands_mask, image_2d_array_or_cube_unsigned,
+            SampleTexture(plain_samples, texture_parameters, image_operands_mask, image_2d_array_or_cube_unsigned,
                           image_2d_array_or_cube_signed, sampler, is_any_unsigned, is_any_signed,
                           sample_result_unsigned_stacked, sample_result_signed_stacked);
             sample_result_unsigned_stacked =
@@ -1601,7 +1601,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
                   type_float, ext_inst_glsl_std_450_, GLSLstd450Fract, layer_coordinate);
               spv::Id sample_result_unsigned_stacked_filtered;
               spv::Id sample_result_signed_stacked_filtered;
-              SampleTexture(texture_parameters, image_operands_mask,
+              SampleTexture(plain_samples, texture_parameters, image_operands_mask,
                             image_2d_array_or_cube_unsigned, image_2d_array_or_cube_signed, sampler,
                             is_any_unsigned, is_any_signed, sample_result_unsigned_stacked_filtered,
                             sample_result_signed_stacked_filtered);
@@ -1667,7 +1667,7 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
           }
           texture_parameters.coords =
               builder_->createCompositeConstruct(type_float3, id_vector_temp_);
-          SampleTexture(texture_parameters, image_operands_mask, image_2d_array_or_cube_unsigned,
+          SampleTexture(plain_samples, texture_parameters, image_operands_mask, image_2d_array_or_cube_unsigned,
                         image_2d_array_or_cube_signed, sampler, is_any_unsigned, is_any_signed,
                         sample_result_unsigned, sample_result_signed);
         }
@@ -2023,13 +2023,14 @@ size_t SPIRVShaderTranslator::FindOrAddSamplerBinding(u32 fetch_constant,
   return new_sampler_binding_index;
 }
 
-void SPIRVShaderTranslator::SampleTexture(spv::Builder::TextureParameters& texture_parameters,
+void SPIRVShaderTranslator::SampleTexture(bool plain_samples,
+                                          spv::Builder::TextureParameters& texture_parameters,
                                           spv::ImageOperandsMask image_operands_mask,
                                           spv::Id image_unsigned, spv::Id image_signed,
                                           spv::Id sampler, spv::Id is_any_unsigned,
                                           spv::Id is_any_signed, spv::Id& result_unsigned_out,
                                           spv::Id& result_signed_out) {
-  if (UsesPlainTextureSamples()) {
+  if (plain_samples) {
     // Preserve the dynamic path's binding layout, coordinates, gradients and LOD.
     texture_parameters.sampler = builder_->createBinOp(
         spv::OpSampledImage, builder_->makeSampledImageType(builder_->getTypeId(image_unsigned)),

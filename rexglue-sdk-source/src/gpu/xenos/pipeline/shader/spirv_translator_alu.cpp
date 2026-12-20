@@ -12,6 +12,7 @@
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 
 #include <SPIRV/GLSL.std.450.h>
@@ -116,6 +117,21 @@ spv::Id SPIRVShaderTranslator::ProcessVectorALUOperation(const ParsedALUInstruct
 
   StartNewBlockIfTerminated();
 
+  static const bool compact_pixel_math = [] {
+    const char* setting = std::getenv("NFS_PIXEL_MATH");
+    return setting && setting[0] == '1' && !setting[1];
+  }();
+  const bool compact_math = IsPixelShader() && compact_pixel_math;
+  // NMin(abs(a), abs(b)) == 0 iff either factor is zero, including when
+  // the other factor is NaN. Preserve the guest's positive zero result.
+  auto zero_product = [&](spv::Id a, spv::Id b, u32 count) {
+    const spv::Id bool_type = type_bool_vectors[count - 1];
+    const spv::Id zero = const_float_vectors_0[count - 1];
+    const spv::Id a_zero = builder_->createBinOp(spv::OpFOrdEqual, bool_type, a, zero);
+    const spv::Id b_zero = builder_->createBinOp(spv::OpFOrdEqual, bool_type, b, zero);
+    return builder_->createBinOp(spv::OpLogicalOr, bool_type, a_zero, b_zero);
+  };
+
   static const unsigned int kOps[] = {
       static_cast<unsigned int>(spv::OpNop),
       static_cast<unsigned int>(spv::OpNop),
@@ -203,15 +219,21 @@ spv::Id SPIRVShaderTranslator::ProcessVectorALUOperation(const ParsedALUInstruct
                                                                 uint_vector_temp_[0]);
           }
         }
-        for (u32 i = 0; i < 2; ++i) {
-          different_operands[i] =
-              GetAbsoluteOperand(different_operands[i], instr.vector_operands[i]);
+        spv::Id different_zero;
+        if (compact_math) {
+          different_zero = zero_product(different_operands[0], different_operands[1],
+                                        different_count);
+        } else {
+          for (u32 i = 0; i < 2; ++i) {
+            different_operands[i] =
+                GetAbsoluteOperand(different_operands[i], instr.vector_operands[i]);
+          }
+          different_zero = builder_->createBinOp(
+              spv::OpFOrdEqual, type_bool_vectors[different_count - 1],
+              builder_->CreateBinBuiltinCall(different_type, ext_inst_glsl_std_450_, GLSLstd450NMin,
+                                             different_operands[0], different_operands[1]),
+              const_float_vectors_0[different_count - 1]);
         }
-        spv::Id different_zero = builder_->createBinOp(
-            spv::OpFOrdEqual, type_bool_vectors[different_count - 1],
-            builder_->CreateBinBuiltinCall(different_type, ext_inst_glsl_std_450_, GLSLstd450NMin,
-                                           different_operands[0], different_operands[1]),
-            const_float_vectors_0[different_count - 1]);
         different_result =
             builder_->createTriOp(spv::OpSelect, different_type, different_zero,
                                   const_float_vectors_0[different_count - 1], different_result);
@@ -402,18 +424,34 @@ spv::Id SPIRVShaderTranslator::ProcessVectorALUOperation(const ParsedALUInstruct
       }
       u32 different = component_mask &
                       ~instr.vector_operands[0].GetIdenticalComponents(instr.vector_operands[1]);
+      // Vectorize the independent products only. Keep the scalar left-to-right
+      // additions and NoContraction decorations to preserve rounding.
+      spv::Id products = spv::NoResult;
+      if (compact_math && different == component_mask) {
+        const spv::Id vector_type = type_float_vectors[component_count - 1];
+        const spv::Id raw = builder_->CreateNoContractionBinOp(
+            spv::OpFMul, vector_type, operands[0], operands[1]);
+        products = builder_->createTriOp(
+            spv::OpSelect, vector_type, zero_product(operands[0], operands[1], component_count),
+            const_float_vectors_0[component_count - 1], raw);
+      }
       spv::Id result = spv::NoResult;
       for (u32 i = 0; i < component_count; ++i) {
-        spv::Id operand_components[2];
-        for (unsigned int j = 0; j < 2; ++j) {
-          operand_components[j] = builder_->createCompositeExtract(operands[j], type_float, i);
-        }
-        spv::Id product = builder_->CreateNoContractionBinOp(
-            spv::OpFMul, type_float, operand_components[0], operand_components[1]);
-        if (different & (1 << i)) {
-          product = ZeroIfAnyOperandIsZero(
-              product, GetAbsoluteOperand(operand_components[0], instr.vector_operands[0]),
-              GetAbsoluteOperand(operand_components[1], instr.vector_operands[1]));
+        spv::Id product;
+        if (products != spv::NoResult) {
+          product = builder_->createCompositeExtract(products, type_float, i);
+        } else {
+          spv::Id operand_components[2];
+          for (unsigned int j = 0; j < 2; ++j) {
+            operand_components[j] = builder_->createCompositeExtract(operands[j], type_float, i);
+          }
+          product = builder_->CreateNoContractionBinOp(
+              spv::OpFMul, type_float, operand_components[0], operand_components[1]);
+          if (different & (1 << i)) {
+            product = ZeroIfAnyOperandIsZero(
+                product, GetAbsoluteOperand(operand_components[0], instr.vector_operands[0]),
+                GetAbsoluteOperand(operand_components[1], instr.vector_operands[1]));
+          }
         }
         if (!i) {
           result = product;

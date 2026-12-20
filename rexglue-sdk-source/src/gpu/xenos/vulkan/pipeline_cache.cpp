@@ -76,6 +76,16 @@ namespace rex::gpu::vulkan {
 
 namespace {
 
+#if defined(__ANDROID__)
+bool UseMixedSamples() {
+  static const bool enabled = [] {
+    const char* setting = std::getenv("NFS_MIXED_SAMPLES");
+    return setting && setting[0] == '1' && !setting[1];
+  }();
+  return enabled;
+}
+#endif
+
 constexpr std::string_view kPlaceholderPixelShaderSource = R"(#version 460
 layout(location = 0) out vec4 oC0;
 void main() {
@@ -312,6 +322,8 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
           const auto& settings = command_processor_.GetVulkanSettings();
           if ((mod.pixel.linear_color_outputs && !settings.specialize_linear_outputs.Get()) ||
               (mod.pixel.plain_texture_samples && !settings.specialize_plain_samples.Get()) ||
+              (mod.pixel.plain_slot_mask &&
+               (!UseMixedSamples() || !settings.specialize_plain_samples.Get())) ||
               (mod.pixel.omit_alpha_to_mask && !settings.specialize_alpha_to_mask.Get())) {
             continue;
           }
@@ -840,7 +852,7 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentVertexShaderM
 }
 
 SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentPixelShaderModification(
-    const Shader& shader, u32 interpolator_mask, u32 param_gen_pos,
+    VulkanShader& shader, u32 interpolator_mask, u32 param_gen_pos,
     xenos::reg::RB_DEPTHCONTROL normalized_depth_control) const {
   REX_ASSERT(shader.GetType() == xenos::ShaderType::kPixel);
   REX_ASSERT(shader.IsUcodeAnalyzed());
@@ -891,8 +903,13 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentPixelShaderMo
     if (command_processor_.GetVulkanSettings().specialize_plain_samples.Get() &&
         !shader.GetMemExportEMWritten() &&
         command_processor_.GetVulkanDevice()->GetProperties().imageViewFormatSwizzle) {
-      modification.pixel.plain_texture_samples = CanUsePlainSamples(
-          shader.GetTextureBindings(), [&](u32 index) { return regs.GetTextureFetch(index); });
+      const auto plain = ClassifyPlainSamples(
+          shader.GetTextureBindings(), [&](u32 index) { return regs.GetTextureFetch(index); },
+          UseMixedSamples());
+      modification.pixel.plain_texture_samples = plain.all;
+      if (plain.mask) {
+        modification.pixel.plain_slot_mask = shader.SelectPlainSlots(plain.mask);
+      }
     }
     if (command_processor_.GetVulkanSettings().specialize_linear_outputs.Get()) {
       modification.pixel.linear_color_outputs = CanSkipOutputGamma(

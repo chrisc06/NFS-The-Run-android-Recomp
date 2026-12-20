@@ -84,6 +84,8 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       u32 linear_color_outputs : 1;
       /** All bound textures are unsigned and use fractional sampling. */
       u32 plain_texture_samples : 1;
+      // Zero for existing pipeline records, including the all-plain case.
+      u32 plain_slot_mask : 12;
     } pixel;
     u64 value = 0;
 
@@ -552,9 +554,11 @@ class SPIRVShaderTranslator : public ShaderTranslator {
                                         Shader::HostVertexShaderType::kRectangleListAsTriangleStrip;
   }
 
-  bool UsesPlainTextureSamples() const {
-    return IsPixelShader() && features_.image_view_format_swizzle &&
-           GetSPIRVShaderModification().pixel.plain_texture_samples;
+  bool UsesPlainTextureSamples(u32 slot) const {
+    if (!IsPixelShader() || !features_.image_view_format_swizzle) return false;
+    const auto pixel = GetSPIRVShaderModification().pixel;
+    return pixel.plain_texture_samples ||
+           (slot < 12 && (pixel.plain_slot_mask & (1u << slot)));
   }
 
   bool IsExecutionModeEarlyFragmentTests() const {
@@ -843,6 +847,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
                                  xenos::AnisoFilter aniso_filter);
   /**
    * Samples with texture_parameters set up except for sampler.
+   * @param plain_samples True for an unsigned fractional fetch in this slot.
    *
    * @param texture_parameters Sampling parameters, with the sampler left unset.
    * @param image_unsigned Unsigned texture ID.
@@ -853,7 +858,7 @@ class SPIRVShaderTranslator : public ShaderTranslator {
    * @param result_unsigned_out Receives the unsigned sample.
    * @param result_signed_out Receives the signed sample.
    */
-  void SampleTexture(spv::Builder::TextureParameters& texture_parameters,
+  void SampleTexture(bool plain_samples, spv::Builder::TextureParameters& texture_parameters,
                      spv::ImageOperandsMask image_operands_mask, spv::Id image_unsigned,
                      spv::Id image_signed, spv::Id sampler, spv::Id is_any_unsigned,
                      spv::Id is_any_signed, spv::Id& result_unsigned_out,

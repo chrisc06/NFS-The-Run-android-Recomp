@@ -95,7 +95,7 @@ class VulkanPipelineCache {
       const Shader& shader, Shader::HostVertexShaderType host_vertex_shader_type,
       u32 interpolator_mask, bool ps_param_gen_used) const;
   SPIRVShaderTranslator::Modification GetCurrentPixelShaderModification(
-      const Shader& shader, u32 interpolator_mask, u32 param_gen_pos,
+      VulkanShader& shader, u32 interpolator_mask, u32 param_gen_pos,
       xenos::reg::RB_DEPTHCONTROL normalized_depth_control) const;
 
   bool TranslateShaders(VulkanShader::VulkanTranslation* vertex_shader,

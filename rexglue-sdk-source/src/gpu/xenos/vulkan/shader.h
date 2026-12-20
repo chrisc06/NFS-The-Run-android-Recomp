@@ -16,6 +16,7 @@
 #include "gpu/xenos/pipeline/shader/spirv.h"
 #include <rex/xenos/state.h>
 #include "gpu/xenos/host/vulkan/vulkan_device.h"
+#include "gpu/xenos/vulkan/plain_samples.h"
 
 namespace rex::gpu::vulkan {
 
@@ -39,6 +40,8 @@ class VulkanShader : public SPIRVShader {
                         size_t ucode_dword_count,
                         std::endian ucode_source_endian = std::endian::big);
 
+  u32 SelectPlainSlots(u32 eligible) { return plain_slots_.Select(eligible); }
+
   size_t GetTextureBindingLayoutUserUID() const { return texture_binding_layout_user_uid_; }
   size_t GetSamplerBindingLayoutUserUID() const { return sampler_binding_layout_user_uid_; }
   /**
@@ -55,6 +58,7 @@ class VulkanShader : public SPIRVShader {
  private:
   const gpu::vulkan::VulkanDevice* vulkan_device_;
 
+  PlainSlotPattern plain_slots_;
   std::atomic_flag binding_layout_user_uids_set_up_;
   size_t texture_binding_layout_user_uid_ = 0;
   size_t sampler_binding_layout_user_uid_ = 0;

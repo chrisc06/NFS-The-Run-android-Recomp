@@ -366,6 +366,10 @@ public final class RunActivity extends SDLActivity {
                     testedDevice && getIntent().getBooleanExtra("paceCounterWait", true) ? "1" : "0", true);
             android.system.Os.setenv("NFS_PACE_WORKER_BARRIER",
                     testedDevice && getIntent().getBooleanExtra("paceWorkerBarrier", true) ? "1" : "0", true);
+            android.system.Os.setenv("NFS_MIXED_SAMPLES",
+                    testedDevice && getIntent().getBooleanExtra("mixedSamples", false) ? "1" : "0", true);
+            android.system.Os.setenv("NFS_PIXEL_MATH",
+                    testedDevice && getIntent().getBooleanExtra("pixelMath", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_EMPTY_STENCIL",
                     testedDevice && getIntent().getBooleanExtra("emptyStencil", road) ? "1" : "0", true);
             android.system.Os.setenv("NFS_ATLAS_TILES",
