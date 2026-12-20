@@ -77,7 +77,9 @@ class SPIRVShaderTranslator : public ShaderTranslator {
       u32 param_gen_interpolator : 4;
       /** Set for point primitives and clear for others when param_gen_enable is set. */
       u32 param_gen_point : 1;
-      DepthStencilMode depth_stencil_mode : 3;
+      // The four depth modes occupy bits 46-47. Older keys always clear bit 48.
+      DepthStencilMode depth_stencil_mode : 2;
+      u32 single_mip : 1;
       /** Zero keeps the dynamic coverage path used by existing pipeline caches. */
       u32 omit_alpha_to_mask : 1;
       /** Zero preserves per-target gamma selection in existing shader cache keys. */

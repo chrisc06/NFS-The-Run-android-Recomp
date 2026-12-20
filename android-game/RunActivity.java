@@ -368,6 +368,8 @@ public final class RunActivity extends SDLActivity {
                     testedDevice && getIntent().getBooleanExtra("paceWorkerBarrier", true) ? "1" : "0", true);
             android.system.Os.setenv("NFS_MIXED_SAMPLES",
                     testedDevice && getIntent().getBooleanExtra("mixedSamples", false) ? "1" : "0", true);
+            android.system.Os.setenv("NFS_SINGLE_MIP",
+                    testedDevice && getIntent().getBooleanExtra("singleMip", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_FIXED_SIGNS",
                     testedDevice && getIntent().getBooleanExtra("fixedSigns", false) ? "1" : "0", true);
             android.system.Os.setenv("NFS_PIXEL_MATH",

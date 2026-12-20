@@ -40,6 +40,42 @@ bool CanUsePlainSamples(const Bindings& bindings, ReadFetch read_fetch) {
   return ClassifyPlainSamples(bindings, read_fetch, false).all;
 }
 
+// A literal LOD of zero is equivalent only if level zero is the entire
+// texture and minification cannot select a different filter. Check each
+// instruction, since different samplers can reference the same fetch slot.
+template <typename Bindings, typename ReadFetch>
+bool CanUseSingleMip(const Bindings& bindings, ReadFetch read_fetch) {
+  if (bindings.empty()) return false;
+  for (const auto& binding : bindings) {
+    const auto& instr = binding.fetch_instr;
+    if (binding.fetch_constant >= 32 ||
+        instr.opcode != decltype(instr.opcode)::kTextureFetch ||
+        instr.dimension != decltype(instr.dimension)::k2D) {
+      return false;
+    }
+    const auto fetch = read_fetch(binding.fetch_constant);
+    // Matches the mip-page and level limits in GetSubresourcesFromFetchConstant.
+    if (fetch.type != decltype(fetch.type)::kTexture ||
+        fetch.dimension != decltype(fetch.dimension)::k2DOrStacked || fetch.stacked ||
+        !(fetch.base_address & 0x1FFFFu) ||
+        ((fetch.mip_address & 0x1FFFFu) && (fetch.mip_min_level || fetch.mip_max_level))) {
+      return false;
+    }
+    const auto& attr = instr.attributes;
+    using Filter = decltype(attr.min_filter);
+    using Aniso = decltype(attr.aniso_filter);
+    const auto min = attr.min_filter == Filter::kUseFetchConst ? fetch.min_filter : attr.min_filter;
+    const auto mag = attr.mag_filter == Filter::kUseFetchConst ? fetch.mag_filter : attr.mag_filter;
+    const auto aniso = attr.aniso_filter == Aniso::kUseFetchConst ? fetch.aniso_filter
+                                                                  : attr.aniso_filter;
+    if (min != mag || (min != Filter::kPoint && min != Filter::kLinear) ||
+        (attr.use_computed_lod && aniso != Aniso::kDisabled)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // A nonzero payload together with the all-plain bit was previously unused.
 // Low ten bits mark non-plain slots, all with the same swizzled sign byte.
 // The other low slots are unsigned. Slots >= 10 always stay dynamic.

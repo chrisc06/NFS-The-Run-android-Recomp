@@ -77,6 +77,14 @@ namespace rex::gpu::vulkan {
 namespace {
 
 #if defined(__ANDROID__)
+bool UseSingleMip() {
+  static const bool enabled = [] {
+    const char* setting = std::getenv("NFS_SINGLE_MIP");
+    return setting && setting[0] == '1' && !setting[1];
+  }();
+  return enabled;
+}
+
 bool UseFixedSigns() {
   static const bool enabled = [] {
     const char* setting = std::getenv("NFS_FIXED_SIGNS");
@@ -329,6 +337,7 @@ void VulkanPipelineCache::InitializeShaderStorage(const std::filesystem::path& c
               pipeline_stored_description.description.pixel_shader_modification);
           const auto& settings = command_processor_.GetVulkanSettings();
           if ((mod.pixel.linear_color_outputs && !settings.specialize_linear_outputs.Get()) ||
+              (mod.pixel.single_mip && !UseSingleMip()) ||
               (mod.pixel.plain_texture_samples && !settings.specialize_plain_samples.Get()) ||
               (mod.pixel.plain_texture_samples && mod.pixel.plain_slot_mask && !UseFixedSigns()) ||
               (mod.pixel.plain_slot_mask &&
@@ -909,6 +918,10 @@ SPIRVShaderTranslator::Modification VulkanPipelineCache::GetCurrentPixelShaderMo
       }
     }
 #if defined(__ANDROID__)
+    if (UseSingleMip() && !shader.GetMemExportEMWritten()) {
+      modification.pixel.single_mip = CanUseSingleMip(
+          shader.GetTextureBindings(), [&](u32 slot) { return regs.GetTextureFetch(slot); });
+    }
     if (command_processor_.GetVulkanSettings().specialize_plain_samples.Get() &&
         !shader.GetMemExportEMWritten() &&
         command_processor_.GetVulkanDevice()->GetProperties().imageViewFormatSwizzle) {

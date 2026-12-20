@@ -1253,6 +1253,14 @@ void SPIRVShaderTranslator::ProcessTextureFetchInstruction(
               spv::OpFAdd, type_float, lod, builder_->makeFloatConstant(instr.attributes.lod_bias));
         }
 
+        // Sampler bindings are already recorded. Preserve the sampler layout
+        // and all coordinate handling, including texel offsets and swizzles.
+        if (IsPixelShader() && instr.dimension == xenos::FetchOpDimension::k2D &&
+            GetSPIRVShaderModification().pixel.single_mip) {
+          use_computed_lod = false;
+          lod = const_float_0;
+        }
+
         spv::Id gradients_h = spv::NoResult, gradients_v = spv::NoResult;
         if (use_computed_lod) {
           spv::Id lod_gradient_scale = builder_->CreateUnaryBuiltinCall(

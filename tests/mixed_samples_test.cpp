@@ -16,7 +16,92 @@ struct Fetch {
   unsigned dword_0 = 2;
 };
 
+// A duplicate fetch slot can still have multiple independent samplers.
+enum class Op { kTextureFetch, kGetTextureComputedLOD };
+enum class Shape { k2D, kCube };
+enum class Dimension { k2DOrStacked, k3D };
+enum class Filter { kPoint, kLinear, kUseFetchConst, kInvalid };
+enum class Aniso { kDisabled, kEnabled, kUseFetchConst };
+struct Sampling {
+  Filter min_filter = Filter::kUseFetchConst, mag_filter = Filter::kUseFetchConst;
+  Aniso aniso_filter = Aniso::kUseFetchConst;
+  bool use_computed_lod = true;
+};
+struct SampleBinding {
+  unsigned fetch_constant = 0;
+  struct {
+    Op opcode = Op::kTextureFetch;
+    Shape dimension = Shape::k2D;
+    Sampling attributes;
+  } fetch_instr;
+};
+struct SampleFetch : Fetch {
+  Dimension dimension = Dimension::k2DOrStacked;
+  bool stacked = false;
+  unsigned base_address = 1, mip_address = 0, mip_min_level = 0, mip_max_level = 0;
+  Aniso aniso_filter = Aniso::kDisabled;
+  Filter min_filter = Filter::kLinear, mag_filter = Filter::kLinear;
+};
+
+static void TestSingleMip() {
+  std::array<SampleBinding, 2> bindings{};
+  SampleFetch f;
+  auto read = [&](unsigned slot) { assert(slot == 0); return f; };
+  auto eligible = [&] { return CanUseSingleMip(bindings, read); };
+  assert(!CanUseSingleMip(std::array<SampleBinding, 0>{}, read));
+  assert(eligible());
+  auto& second = bindings.back().fetch_instr;
+  for (auto lo : {Filter::kPoint, Filter::kLinear, Filter::kUseFetchConst, Filter::kInvalid}) {
+    for (auto hi : {Filter::kPoint, Filter::kLinear, Filter::kUseFetchConst, Filter::kInvalid}) {
+      second.attributes.min_filter = lo;
+      second.attributes.mag_filter = hi;
+      const auto a = lo == Filter::kUseFetchConst ? f.min_filter : lo;
+      const auto b = hi == Filter::kUseFetchConst ? f.mag_filter : hi;
+      assert(eligible() == (a == b && a != Filter::kInvalid));
+    }
+  }
+  second.attributes = {};
+  f.aniso_filter = Aniso::kEnabled;
+  assert(!eligible());
+  f.aniso_filter = Aniso::kDisabled;
+  second.attributes.aniso_filter = Aniso::kEnabled;
+  assert(!eligible());
+  second.attributes.use_computed_lod = false;
+  assert(eligible());
+  second.attributes = {};
+  for (unsigned page : {0u, 1u, 0x20000u, 0x20001u}) {
+    f.mip_address = page;
+    for (unsigned i = 0; i < 256; ++i) {
+      f.mip_min_level = i >> 4;
+      f.mip_max_level = i & 15;
+      assert(eligible() == (!(page & 0x1FFFF) || !i));
+    }
+  }
+  f = {};
+  f.stacked = true;
+  assert(!eligible());
+  f = {};
+  f.base_address = 0x20000;
+  assert(!eligible());
+  f = {};
+  f.type = Fetch::Type::kInvalidTexture;
+  assert(!eligible());
+  f = {};
+  f.dimension = Dimension::k3D;
+  assert(!eligible());
+  f = {};
+  second.dimension = Shape::kCube;
+  assert(!eligible());
+  second = {};
+  second.opcode = Op::kGetTextureComputedLOD;
+  assert(!eligible());
+  second = {};
+  bindings.back().fetch_constant = 32;
+  assert(!eligible());
+}
+
 int main() {
+  TestSingleMip();
   std::array<Fetch, 32> registers{};
   std::array<Binding, 13> bindings{};
   for (unsigned i = 0; i < 12; ++i) bindings[i] = {i};
